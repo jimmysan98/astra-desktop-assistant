@@ -458,26 +458,52 @@
   .command-foot, .command-editor-header { padding-block: 9px; }
   .command-editor-header { min-height: 50px; }
 }
-@media (min-width: 701px) and (max-height: 560px) {
+@media (min-width: 600px) {
+  #tab-flows.active { display: flex; flex-direction: column; height: 100%; min-height: 320px; }
+  #tab-flows .page-heading { flex: none; }
+  .command-workspace {
+    flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0,1fr);
+    grid-template-columns: clamp(204px,27vw,300px) minmax(0,1fr);
+  }
+  .commands-sidebar, .commands-editor, .commands-sidebar ul { min-height: 0; }
+  .commands-sidebar { overflow: auto; }
+  .commands-sidebar ul { min-height: 80px; }
+  .commands-editor :is(form, fieldset) { height: 100%; min-height: 0; }
+  .commands-editor fieldset { display: flex; flex-direction: column; }
+  .command-editor-header, .command-foot { flex: none; }
+  .command-canvas { min-height: 0; flex: 1 1 auto; overflow-y: auto; align-content: start; }
+  .command-feedback-line:has(#command-feedback:empty):has(#command-undo[hidden]) { display: none; }
+}
+@media (min-width: 600px) and (max-height: 560px) {
+  .titlebar { height: 50px; min-height: 50px; }
+  .main-viewport { padding-block: 6px 8px; }
+  .astra-utility { min-height: 38px; padding-block: 2px 4px; }
   #tab-flows .page-heading, #tab-workshop .page-heading { margin-bottom: 9px; }
-  .command-workspace { gap: 12px; grid-template-columns: 235px minmax(0, 1fr); }
+  .command-workspace { gap: 10px; }
   .commands-sidebar { gap: 7px; padding: 9px; }
   .commands-sidebar .command-item { padding-block: 6px; }
   .command-editor-header, .command-foot { padding: 6px 13px; min-height: 43px; }
   .command-canvas { padding: 10px 13px; gap: 8px; }
   .command-node { gap: 4px; }
-  .command-node .clay-input { min-height: 34px; padding-block: 6px; }
+  .command-node :is(.clay-input,.clay-select) { min-height: 33px; padding-block: 5px; }
   .command-argument textarea { min-height: 52px; }
   .command-feedback-line { flex-basis: 110px; }
   .command-foot .form-feedback { font-size: 12px; }
   .command-foot .clay-btn { min-height: 33px; padding: 7px 10px; }
+  @container command-editor (max-width: 449px) {
+    #command-actions { display: none; }
+    #command-action { display: block; }
+    .command-editor-header > div { width: auto; }
+    .command-editor-header h2 { font-size: 14px; }
+    .command-feedback-line { flex-basis: 90px; }
+  }
   @container command-editor (min-width: 450px) {
     #command-actions { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
     #command-actions label { gap: 5px; min-height: 36px; font-size: 12px; }
     #command-actions .astra-icon { width: 14px; height: 14px; }
   }
 }
-@media (max-width: 700px) {
+@media (max-width: 599px) {
   .command-workspace { grid-template-columns: 1fr; }
   .commands-sidebar { display: grid; grid-template-columns: auto minmax(110px, 1fr); align-items: center; }
   .commands-sidebar :is(ul, p, .command-filters) { grid-column: 1 / -1; }
@@ -835,6 +861,17 @@
   .home-shell[data-history-open="true"] { --history-width: 165px; }
   .home-shell[data-details-open="true"] { --details-width: 183px; }
 }
+@media (max-width: 840px) {
+  .navigation-bar .nav-tab-btn { padding-inline: 8px; font-size: 12px; }
+  .navigation-bar .nav-tab-btn .astra-icon { display: none; }
+  .commands-sidebar { padding: 8px; gap: 6px; }
+  .commands-sidebar .command-item { padding-inline: 6px; gap: 5px; }
+  .command-filters button { font-size: 11px; padding-inline: 2px; }
+  #tab-flows .page-heading { gap: 6px; }
+  #tab-flows .page-heading .inline-controls { gap: 5px; }
+  #tab-flows .page-heading .clay-btn { font-size: 12px; min-height: 32px; padding: 7px 9px; }
+  #tab-flows .page-heading .clay-btn .astra-icon { display: none; }
+}
 
 @media (max-width: 740px) {
   .titlebar { padding: 0 12px; grid-template-columns: 30px minmax(0, 1fr) 82px; gap: 7px; }
@@ -852,6 +889,7 @@
   .conversation-details:not([hidden]) { inset: 0 0 0 auto; }
   .home-details-trigger { z-index: 3; }
   .utility-status #titlebar-connection-label { display: none; }
+  .utility-status #pill-ai-status { display: flex; }
 }
 
 @media (max-width: 540px) {

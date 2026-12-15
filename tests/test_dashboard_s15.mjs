@@ -56,6 +56,43 @@ function assertClean(events, origin) {
   assert.deepEqual(http.filter(url => /^https?:/.test(url) && !url.startsWith(origin + '/')), []);
 }
 
+test('Narrow windows · navigation, actions, time inspector and seat preview', options, async t => {
+  const { events, origin, evaluate:read, setViewport, navigate, click } = await dashboard(t,'flows');
+  await read(`localStorage.setItem('qa-rows',JSON.stringify(Array.from({length:16},(_,i)=>({
+    phrase:'Моя команда '+(i+1),action:'say',target:'Привет!',enabled:true
+  }))))`);
+  await navigate('dashboard/dashboard.html?tab=flows');
+  await until(() => read('el("command-list").children.length === 16'), 'long command list');
+  for(const [w,h,scale] of [[804,601,1],[806,475,1.25],[642,475,1.25]]) {
+    await setViewport(w,h,scale);
+    assert.deepEqual(await read('overflow(".nav-tabs,.command-workspace,.command-foot,.command-filters")'),[], 'width '+w);
+    assert.ok(await read(`['command-save','command-run'].every(id=>{
+      const r=el(id).getBoundingClientRect();
+      return r.width>0 && r.top>=0 && r.bottom<=document.querySelector('.astra-utility').getBoundingClientRect().top;
+    })`), 'footer '+w);
+  }
+  await click('[data-tab="model"]');
+  await until(() => read('!el("avatar-kind").disabled'), 'preview loaded');
+  for(const [anchor,seat] of [['window','window'],['taskbar_sit','taskbar'],['free','']]) {
+    await read(`el('avatar-anchor').value='${anchor}';el('avatar-anchor').dispatchEvent(new Event('change'));true`);
+    await until(() => read(`document.querySelector('.model-preview').dataset.seat==='${seat}'`),'seat '+anchor);
+    if(seat) assert.ok(await read(`Math.abs(document.querySelector('.preview-ledge').offsetTop -
+      document.querySelector('.model-preview').clientHeight*.64)<1`));
+  }
+  await navigate('dashboard/flow_editor.html?flow=flow_work_mode');
+  await until(() => read('!!document.querySelector(".palette-item[data-node-key=time_range]")'), 'palette');
+  await read('document.querySelector(".palette-item[data-node-key=time_range]").click()');
+  for(const [w,h] of [[642,475],[806,475],[804,601]]) {
+    await setViewport(w,h,1.25);
+    assert.ok(await read(`['start','end'].every(key=>{
+      const input=document.querySelector('[data-param-key='+key+']');
+      const box=el('flow-inspector').getBoundingClientRect(), r=input.getBoundingClientRect();
+      return r.width>0 && r.left>=box.left && r.right<=box.right && r.bottom<=box.bottom;
+    })`), 'time range '+w);
+  }
+  assertClean(events,origin);
+});
+
 test('Commands · viewport, drafts, validation, save, run consent, delete, undo and reload', options, async t => {
   const { command, events, origin, evaluate: read, setViewport, navigate, shot, click, content } = await dashboard(t, 'flows');
   const count = n => until(() => read('el("command-list").children.length === ' + n), n + ' commands');
