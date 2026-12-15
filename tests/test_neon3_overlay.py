@@ -212,6 +212,13 @@ class TestOverlayWin32BindingsAndLifecycle(unittest.TestCase):
         self.assertEqual(ov.pose, "walking")
         self.assertEqual(ov.get_state()["scale"], 120)
 
+    def test_webview_composition_preserves_user_flags_and_is_idempotent(self):
+        key = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+        with patch.object(overlay, "WINDOWS", True), patch.dict(overlay.os.environ, {key: "--lang=ru"}):
+            overlay.configure_webview_composition()
+            overlay.configure_webview_composition()
+            self.assertEqual(overlay.os.environ[key], "--lang=ru --disable-direct-composition")
+
     def test_prepare_form_hides_taskbar_via_win32_without_recreating_handle(self):
         class StubHandle:
             def ToInt64(self):
@@ -248,7 +255,9 @@ class TestOverlayWin32BindingsAndLifecycle(unittest.TestCase):
         form = StubForm()
         window = SimpleNamespace(native=form)
 
-        with patch.object(overlay, "WINDOWS", True), patch.object(overlay, "user", fake_user), patch.dict(
+        fake_dwm = MagicMock()
+        with patch.object(overlay, "WINDOWS", True), patch.object(overlay, "user", fake_user), \
+                patch.object(overlay, "dwm", fake_dwm), patch.dict(
             sys.modules,
             {
                 "System": fake_system,
@@ -266,6 +275,9 @@ class TestOverlayWin32BindingsAndLifecycle(unittest.TestCase):
         self.assertEqual(form.TransparencyKey, "color-key")
         self.assertEqual(form.webview.DefaultBackgroundColor, "color-key")
         self.assertEqual(form.webview.BackColor, "color-key")
+        fake_dwm.DwmSetWindowAttribute.assert_called_once()
+        hwnd, attribute, value, size = fake_dwm.DwmSetWindowAttribute.call_args.args
+        self.assertEqual((hwnd, attribute, value._obj.value, size), (0x1234, 38, 1, ct.sizeof(ct.c_int)))
         fake_user.GetWindowLongPtrW.assert_called_once_with(0x1234, overlay.GWL_EXSTYLE)
         fake_user.SetWindowLongPtrW.assert_called_once_with(
             0x1234,

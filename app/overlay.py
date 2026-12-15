@@ -5,6 +5,7 @@ import ctypes as ct
 from ctypes import wintypes as wt
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -14,6 +15,8 @@ log = logging.getLogger("astra.overlay")
 ANCHORS = ("free", "taskbar", "window", "taskbar_sit", "walk", "auto")
 POSES = ("standing", "sitting", "walking")
 COLOR_KEY = (1, 2, 3)
+DWMWA_SYSTEMBACKDROP_TYPE = 38
+DWMSBT_NONE = 1
 HOTKEY_ID = 0x4153
 WM_REFRESH, WM_STOP, WM_HOTKEY = 0x8121, 0x8122, 0x0312
 WM_TIMER = 0x0113
@@ -241,10 +244,13 @@ if WINDOWS:
     dwm = ct.WinDLL("dwmapi")
     dwm.DwmGetWindowAttribute.argtypes = (wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD)
     dwm.DwmGetWindowAttribute.restype = ct.c_long
+    dwm.DwmSetWindowAttribute.argtypes = (wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD)
+    dwm.DwmSetWindowAttribute.restype = ct.c_long
     _WinEvent = ct.WINFUNCTYPE(None, wt.HANDLE, wt.DWORD, wt.HWND, wt.LONG, wt.LONG, wt.DWORD, wt.DWORD)
     _configure_win32_apis(user, kernel)
 else:
     user = None
+    dwm = None
     kernel = None
     _WinEvent = None
 
@@ -279,6 +285,39 @@ def _hide_from_taskbar(form) -> None:
         )
 
 
+def configure_webview_composition() -> None:
+    """Let the WinForms colour key see WebView2 pixels, including WebGL."""
+    if not WINDOWS:
+        return
+    name = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+    option = "--disable-direct-composition"
+    current = os.environ.get(name, "")
+    if option not in current.split():
+        os.environ[name] = f"{current} {option}".strip()
+
+
+def _disable_backdrop(form) -> None:
+    # pywebview requests the system Mica backdrop on dark Windows themes.
+    # It is opaque even where Win32 passes mouse events through the colour key.
+    handle = getattr(form, "Handle", None)
+    if dwm is None or handle is None:
+        return
+    hwnd = int(handle.ToInt64()) if hasattr(handle, "ToInt64") else int(handle)
+    if not hwnd:
+        return
+    value = ct.c_int(DWMSBT_NONE)
+    result = dwm.DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ct.byref(value), ct.sizeof(value))
+    if result != 0 or not hasattr(form, "on_system_theme_changed"):
+        return  # Older Windows versions do not support the backdrop attribute.
+    try:
+        # This overlay is frameless. The pywebview title-bar handler would
+        # put the opaque system backdrop back on the next theme change.
+        from Microsoft.Win32 import SystemEvents
+        SystemEvents.UserPreferenceChanged -= form.on_system_theme_changed
+    except (ImportError, AttributeError, TypeError, ValueError):
+        log.debug("No WinForms title-bar theme handler to remove", exc_info=True)
+
+
 def prepare_form(window):
     """Called on the WinForms UI thread before the first Show, not from JS."""
     if not WINDOWS:
@@ -300,6 +339,7 @@ def prepare_form(window):
     form.BackColor = key
     form.TransparencyKey = key
     _hide_from_taskbar(form)
+    _disable_backdrop(form)
     webview_ctrl = getattr(getattr(form, "browser", None), "webview", None)
     if webview_ctrl is None:
         webview_ctrl = getattr(form, "webview", None)

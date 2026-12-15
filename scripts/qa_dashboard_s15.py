@@ -110,7 +110,7 @@ class Assets(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:")
+        self.send_header("Content-Security-Policy", "connect-src 'self' blob:; img-src 'self' data: blob:; font-src 'self' data:")
         super().end_headers()
 
 

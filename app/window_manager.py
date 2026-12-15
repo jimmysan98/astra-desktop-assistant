@@ -289,7 +289,8 @@ class WindowManager:
                 except Exception:
                     pass
 
-        from .overlay import prepare_form
+        from .overlay import configure_webview_composition, prepare_form
+        configure_webview_composition()
         if hasattr(self.avatar_win, "events"):
             self.avatar_win.events.before_show += prepare_form
             self.avatar_win.events.loaded += self.overlay.start
