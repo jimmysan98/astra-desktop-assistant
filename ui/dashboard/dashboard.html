@@ -415,7 +415,8 @@
       <section class="tab-pane" id="tab-model" aria-label="Модель">
         <div class="settings-section-card model-layout">
           <div class="model-preview">
-            <canvas id="model-preview-canvas" aria-label="Предпросмотр персонажа"></canvas>
+            <div class="preview-ledge" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="model-stage"><canvas id="model-preview-canvas" aria-label="Предпросмотр персонажа"></canvas></div>
           </div>
           <div class="model-details">
             <h1 class="settings-card-title">Персонаж</h1>
@@ -463,10 +464,13 @@
                 <input id="avatar-scale" type="range" min="35" max="120" step="5" value="100">
                 <output id="avatar-scale-value" for="avatar-scale">100%</output>
               </label>
-              <p class="settings-card-desc">Нажмите на персонажа или погладьте его. Перетащите, чтобы переместить. Двойной щелчок открывает чат, правый — меню.</p>
-              <p class="settings-card-desc" id="avatar-hotkey-hint">Скрыть или показать аватара: Alt+Z (резерв: Alt+Shift+Z)</p>
+              <p class="settings-card-desc" id="avatar-seat-hint" hidden></p>
             </div>
             <button class="clay-btn clay-btn-ghost model-overlay-button" id="btn-toggle-avatar" type="button" disabled>Показать или скрыть персонажа</button>
+            <details class="model-help"><summary>Как взаимодействовать с персонажем</summary>
+              <p class="settings-card-desc">Нажмите на персонажа или погладьте его. Перетащите, чтобы переместить. Двойной щелчок открывает чат, правый — меню.</p>
+              <p class="settings-card-desc" id="avatar-hotkey-hint">Показать или скрыть персонажа можно клавишами Alt+Z или Alt+Shift+Z.</p>
+            </details>
           </div>
         </div>
       </section>

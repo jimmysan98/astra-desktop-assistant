@@ -179,6 +179,19 @@ class AvatarController {
 
   applyOverlayState(detail) {
     if (!detail || typeof detail !== 'object') return;
+    if ('viewport' in detail || detail.pose && detail.pose !== 'sitting') {
+      const rect = detail.viewport;
+      const [x,y,w,h] = Array.isArray(rect) && rect.length === 4 &&
+        rect.every(n => Number.isFinite(n) && n >= 0 && n <= 1) ? rect : [0,0,1,1];
+      const key = [x,y,w,h].join(',');
+      if (key !== this.viewportKey) {
+        this.viewportKey = key;
+        Object.assign(this.container.style, {
+          left: x*100+'%', top:y*100+'%', width:w*100+'%', height:h*100+'%',
+        });
+        this.viewer?.resize();
+      }
+    }
     if (['free', 'taskbar', 'window', 'walk', 'taskbar_sit', 'auto'].includes(detail.anchor)) {
       this.anchor = detail.anchor;
     }

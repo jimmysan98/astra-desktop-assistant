@@ -116,7 +116,8 @@ export function dressPortrait(viewer) {
   let elapsed = 0, height = 0, width = 0, dpr = 1, unit = 1, center = 0;
 
   const waist = viewer.svg ? 154 : 139;
-  const hipY = () => viewer.pose === 'sitting' ? height * SEAT_RATIO : height * .97 - 413 * unit;
+  // The seat bears the thighs. The belt sits above it, never on the edge.
+  const hipY = () => viewer.pose === 'sitting' ? height * SEAT_RATIO - 73 * unit : height * .97 - 413 * unit;
 
   function resize() {
     height = host.clientHeight || viewer.canvas.clientHeight || 420;
@@ -145,17 +146,18 @@ export function dressPortrait(viewer) {
     ctx.translate(center, hipY());
     ctx.scale(unit, unit);
     ctx.lineCap = ctx.lineJoin = 'round';
-    surface.style.transform = 'translate(' + (sway * unit) + 'px,' + (bob * unit) + 'px) rotate(' + (sway * .26) + 'deg)';
+    const lean = seated ? 4.5 + .62 * Math.sin(t * 1.7) : 0;
+    surface.style.transform = 'translate(' + (sway * unit) + 'px,' + (bob * unit) + 'px) rotate(' + (lean + sway * .26) + 'deg)';
     if (!seated) oval(ctx,0,408,123,8,'#0d0a3825');
     for (const side of [-1, 1]) {
       const path = footPath(phase + (side > 0 ? .5 : 0));
       const reach = walking ? path.reach * direction : 0;
       const lift = walking ? path.lift : 0;
       const x = side * (walking ? 38 : 46);
-      const knee = [x + (seated ? 14 : reach * 41 + direction * lift * 51),
-        seated ? 69 : 195 + bob / 2 - lift * 27];
-      const foot = [x + (seated ? 18 + 16 * Math.sin(t * 2 + side) : reach * 89 + side * 6),
-        seated ? 268 + 9 * Math.sin(t * 2 + side) : 372 - lift * 77];
+      const knee = [seated ? 12 + side * 29 : x + reach * 41 + direction * lift * 51,
+        seated ? 91 : 195 + bob / 2 - lift * 27];
+      const foot = [x + (seated ? 24 + 18 * Math.sin(t * 2 + side) : reach * 89 + side * 6),
+        seated ? 335 + side * 6 + 8 * Math.sin(t * 2 + side) : 372 - lift * 77];
       leg(ctx,[x + sway, bob],knee,foot,-path.toe * (walking ? .24 : 0) * direction,
         walking ? direction : side,side === -1);
     }
@@ -165,7 +167,7 @@ export function dressPortrait(viewer) {
     const wave = Math.sin(Math.min(1, 5*u, 5*(1-u)) * Math.PI / 2);
     for (const side of [-1,1]) {
       const raise = side < 0 ? wave : 0;
-      const rest = seated ? 1.02 : -.12 - side * swing * .17;
+      const rest = seated ? 1.19 - side * .045 : -.12 - side * swing * .17;
       sleeve(ctx,side,waist,rest*(1-raise)-raise*(2.45+.16*Math.sin(u*23)),.13-raise*(.86+.24*Math.cos(u*23)));
     }
   }

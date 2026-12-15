@@ -27,7 +27,7 @@ GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
 SWP_NOZORDER, SWP_FRAMECHANGED = 0x0004, 0x0020
-MIN_WINDOW_HEADROOM = 148
+MIN_WINDOW_HEADROOM = 108
 WINDOWS = sys.platform == "win32"
 
 Rect = Tuple[int, int, int, int]
@@ -94,12 +94,33 @@ def dock_rect(work: Rect, target: Optional[Rect], base: Tuple[int, int], anchor:
         width = max(1, round(width * scale))
         height = max(1, round(height * scale))
         if anchor == "window":
-            right = max(target[0] + width // 2, target[2] - 8)
+            # Keep the pelvis over the visible part of the title bar, clear
+            # of the caption buttons, including windows straddling monitors.
+            start, end = max(x0, target[0]), min(x1, target[2])
+            span = end - start
+            inset = max(width // 2 + 8, min(150, round(.23 * span)))
+            centre = max(start + span // 2, end - inset)
+            right = centre + width // 2
         top = min(bottom - height, edge - round(height * seated))
     else:
         top = y1 - round(height * min(1.0, max(0.4, float(feet))))
     left = max(x0, min(right - width, x1 - width))
     return left, max(y0, top), width, height
+
+
+def seat_viewport(figure: Rect, base: Tuple[int, int], bounds: Rect):
+    """Place a sitting figure inside a stable native WebView2 surface.
+
+    Rapidly shrinking and growing a layered WebView2 swaps its compositor
+    buffers, which can drop the GPU context. Resize only the inner scene.
+    Normalized offsets also work when CSS and monitor pixels differ.
+    """
+    x, y, w, h = figure
+    width = max(w, min(base[0], bounds[2] - bounds[0]))
+    height = max(h, min(base[1], bounds[3] - bounds[1]))
+    left = max(bounds[0], min(x - (width - w) // 2, bounds[2] - width))
+    top = max(bounds[1], min(y, bounds[3] - height))
+    return (left, top, width, height), ((x-left)/width, (y-top)/height, w/width, h/height)
 
 
 class DesktopMotion:
@@ -111,6 +132,7 @@ class DesktopMotion:
         self.elapsed = 0.0
         self.last = None
         self.anchor = None
+        self.seat = None
 
     def step(self, now, anchor, visible, work, bounds, target, base, feet):
         if anchor != self.anchor:
@@ -125,7 +147,12 @@ class DesktopMotion:
                 mode = "walk"
             else:
                 mode = "window" if dock_pose(work, target, "window") == "sitting" else "taskbar_sit"
+        # A maximised window has no top ledge. Keep sitting at the taskbar
+        # until a window has enough headroom again. Preserve the user's mode.
+        if mode == "window" and dock_pose(work, target, mode) != "sitting" and bounds[3] - work[3] >= 32:
+            mode = "taskbar_sit"
         pose = dock_pose(work, target, mode)
+        self.seat = mode if pose == "sitting" else None
         left, top, width, height = dock_rect(work, target, base, mode, feet, bounds=bounds)
         if mode == "walk":
             margin = min(12, max(0, (work[2] - work[0] - width) // 2))
@@ -362,6 +389,7 @@ class DesktopOverlay:
         self.feet = 0.97
         self.scale = 100
         self.motion = DesktopMotion()
+        self.viewport = None
         self._timer = self._interval = 0
         self._free_origin = None
         self._held = False
@@ -405,6 +433,8 @@ class DesktopOverlay:
             return {
                 "anchor": self.anchor,
                 "pose": self.pose,
+                "seat": self.motion.seat if self.pose == "sitting" else None,
+                "viewport": self.viewport,
                 "direction": self.motion.direction,
                 "scale": self.scale,
                 "hotkey": self.hotkey or "Alt+Z",
@@ -552,10 +582,14 @@ class DesktopOverlay:
         show = desired and not full
         where, next_pose, interval = self.motion.step(
             time.monotonic(), anchor, show and not held, work, bounds, window_rect, base, feet)
+        viewport = None
+        if next_pose == "sitting":
+            where, viewport = seat_viewport(where, base, bounds)
         self._set_interval(interval)
         with self._lock:
             self._full = full
             self.pose = next_pose
+            self.viewport = viewport
         if self._shown != show:
             user.ShowWindowAsync(self.hwnd, 4 if show else 0)  # SW_SHOWNOACTIVATE / SW_HIDE
             self._shown = show

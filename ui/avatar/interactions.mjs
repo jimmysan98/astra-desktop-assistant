@@ -80,7 +80,8 @@ export function bindInteractions(controller) {
       if (e.button !== 0) return;
       if (!menu.hidden) return closeMenu();
       pressed = { id: e.pointerId, startX: e.screenX, startY: e.screenY,
-        x: e.clientX / innerWidth, y: e.clientY / innerHeight, drag: false };
+        x: (e.clientX - surface.getBoundingClientRect().left) / surface.clientWidth,
+        y: (e.clientY - surface.getBoundingClientRect().top) / surface.clientHeight, drag: false };
       element.setPointerCapture?.(e.pointerId);
     });
     element.addEventListener('pointermove', e => {
@@ -89,7 +90,7 @@ export function bindInteractions(controller) {
         if (pressed.drag) move();
         return;
       }
-      if (!menu.hidden || element !== surface || e.clientY > innerHeight * .42) return;
+      if (!menu.hidden || element !== surface || e.clientY - surface.getBoundingClientRect().top > surface.clientHeight * .42) return;
       const now = performance.now();
       if (previous && now - previous.time < 160) {
         distance += Math.min(30, Math.hypot(e.screenX - previous.x, e.screenY - previous.y));
@@ -113,7 +114,7 @@ export function bindInteractions(controller) {
         api('on_avatar_click').catch(() => {});
       } else {
         lastTap = now;
-        const head = e.clientY < innerHeight * 0.38;
+        const head = e.clientY - surface.getBoundingClientRect().top < surface.clientHeight * .38;
         react(head ? 'Привет!' : 'Я слушаю', head ? 'happy' : 'surprised', head ? 'wave' : 'none');
       }
     });

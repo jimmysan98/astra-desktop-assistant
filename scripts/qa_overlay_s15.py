@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes as ct
 from ctypes import wintypes as wt
 import faulthandler
+import json
 from functools import partial
 from http.server import ThreadingHTTPServer
 import mimetypes
@@ -24,7 +25,7 @@ from qa_dashboard_s15 import Assets
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 os.environ["ASTRA_OFFLINE"] = "1"
-from astra_assistant.app.overlay import configure_webview_composition, prepare_form
+from astra_assistant.app.overlay import SEAT_RATIO, configure_webview_composition, dock_rect, prepare_form, seat_viewport
 from astra_assistant.app.window_manager import Win32Utils
 
 
@@ -103,11 +104,32 @@ def check_windows(plate, avatar):
     if not (back.left < bounds.left and back.top < bounds.top
             and back.right > bounds.right and back.bottom > bounds.bottom):
         raise AssertionError("Подложка должна полностью закрывать область проверки.")
+    initial = bounds.left, bounds.top, width, height
+    work = back.left, back.top, back.right, back.bottom - 48
+    monitor = back.left, back.top, back.right, back.bottom
+    target = back.left + 12, back.top + 154, back.right - 10, back.bottom - 85
+
+    def place(box, seated=False):
+        nonlocal width, height
+        host, viewport = seat_viewport(box, initial[2:], monitor) if seated else (box, None)
+        assert host[2:] == initial[2:]
+        user.SetWindowPos(fg, -1, *host, 0x4010)
+        state = dict(pose="sitting" if seated else "standing", viewport=viewport)
+        avatar.evaluate_js(f"avatarController.applyOverlayState({json.dumps(state)});true")
+        for _ in range(40):
+            time.sleep(.025)
+            user.GetWindowRect(fg, ct.byref(bounds))
+            if (bounds.left, bounds.top, bounds.right-bounds.left, bounds.bottom-bounds.top) == host:
+                bounds.left, bounds.top, width, height = box
+                return
+        raise AssertionError(f"Окно не приняло ожидаемое положение {box}")
+
     entries = [("2.5d", "kujira"), ("2.5d", "astra-portrait"), ("2d", "astra-vector"), ("3d", "astra-vrm")]
     if (ROOT / "ui/avatar/assets/models/White_Haired_Girl.vrm").is_file():
         entries.append(("3d", "white-haired-girl"))
     for kind, model in entries:
-        avatar.evaluate_js(f"avatarController.loadModel({{kind:'{kind}', model:'{model}'}}); null")
+        place(initial)
+        avatar.evaluate_js(f"avatarController.loadModel({{kind:'{kind}', model:'{model}', pose:'standing'}}); null")
         deadline = time.monotonic() + 15
         while not avatar.evaluate_js(f"avatar.isReady() && avatar.getViewer().model === '{model}'"):
             if message := avatar.evaluate_js("avatarController._lastError || ''"):
@@ -129,12 +151,26 @@ def check_windows(plate, avatar):
               centre[0] == fg, "bypass", bypass, "restored", restored, flush=True)
         if not (all(through) and rgb == [0xCF9262, 0x8FBB5B] and centre[0] == fg and bypass and restored):
             failures.append(model)
+        for mode, edge in (("window", target[1]), ("taskbar_sit", work[3])):
+            place(dock_rect(work, target, initial[2:], mode, .97, bounds=monitor), True)
+            time.sleep(.55)
+            # Verify occupied silhouette on both sides of the real contact
+            # line on the test panel, including the tiny 48 px taskbar case.
+            if abs(bounds.top + round(height * SEAT_RATIO) - edge) > 1:
+                raise AssertionError(f"Смещение опоры у {model}, {mode}")
+            missing = []
+            for y in (.36, SEAT_RATIO, .83):
+                if not any(root(point(x/100, y)) == fg for x in range(24, 80, 2)):
+                    missing.append(y)
+                    failures.append(f"{model} {mode} y={y}")
+            print(mode,width,height,"missing",missing,avatar.evaluate_js(
+                "[innerWidth,innerHeight,avatar.getViewer().pose,document.hidden]"),flush=True)
     if failures:
         raise AssertionError(f"Прозрачность или попадание в персонажа нарушены у {failures}")
 
 
 def main():
-    faulthandler.dump_traceback_later(35, exit=True)
+    faulthandler.dump_traceback_later(60, exit=True)
     configure_webview_composition()
     mimetypes.add_type("text/javascript", ".mjs")
     with TemporaryDirectory(prefix="astra-qa-overlay-", ignore_cleanup_errors=True) as profile, \

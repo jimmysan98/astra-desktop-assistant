@@ -1,4 +1,4 @@
-import { AvatarCues } from '../avatar/avatar_motion.mjs';
+import { AvatarCues, SEAT_RATIO } from '../avatar/avatar_motion.mjs';
 import { LipsyncController } from '../avatar/lipsync.js';
 import { loadCharacter, validateImageBuffer, validateVrmBuffer } from '../avatar/character.mjs';
 import { anchorPose, validPose } from '../avatar/locomotion.mjs';
@@ -12,6 +12,9 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   const fileFeedback = connected ? document.getElementById('avatar-file-feedback') : null;
   const anchorSelect = connected ? document.getElementById('avatar-anchor') : null;
   const hotkeyHint = connected ? document.getElementById('avatar-hotkey-hint') : null;
+  const seatHint = connected ? document.getElementById('avatar-seat-hint') : null;
+  const scene = canvas.closest?.('.model-preview');
+  scene?.style.setProperty('--seat', SEAT_RATIO * 100 + '%');
   const models = connected ? document.getElementById('avatar-model') : null;
   const credit = connected ? document.getElementById('avatar-credit') : null;
   const scale = connected ? document.getElementById('avatar-scale') : null;
@@ -45,6 +48,24 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     if (!fileFeedback) return;
     fileFeedback.textContent = message;
     fileFeedback.dataset.tone = isError ? 'error' : '';
+  }
+
+  function showSeat(detail) {
+    if (!scene) return;
+    const seated = detail.pose === 'sitting';
+    const onBar = (detail.seat || detail.anchor || anchorSelect?.value) === 'taskbar_sit';
+    const next = !seated ? '' : onBar ? 'taskbar' : 'window';
+    if (scene.dataset.seat !== next) {
+      scene.dataset.seat = next;
+      viewer?.resize();
+    }
+    if (seatHint) {
+      seatHint.hidden = !seated;
+      seatHint.textContent = !seated ? '' : onBar
+        ? (detail.anchor === 'window' ? 'Над окном мало места. Пока персонаж сидит на панели задач.' :
+          'Размер подстраивается под высоту панели, чтобы ступни оставались на экране.')
+        : 'Персонаж следует за верхним краем активного окна.';
+    }
   }
 
   function cancelFrame() {
@@ -100,6 +121,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       return null;
     }
     viewer = nextViewer;
+    showSeat({ ...state, ...next });
     if (credit) credit.hidden = viewer.model !== 'kujira';
     cues = new AvatarCues(viewer.vrm);
     status.textContent = formatStatus(next, viewer);
@@ -260,14 +282,15 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       scaleValue.textContent = detail.scale + '%';
     }
     if (validPose(detail.pose)) {
-      state = { ...state, pose: detail.pose, direction: detail.direction || state.direction };
+      state = { ...state, pose: detail.pose, seat: detail.seat, direction: detail.direction || state.direction };
+      showSeat(detail);
       viewer?.setPose?.(state.pose);
       if (viewer) viewer.direction = state.direction || 1;
       animationUntil = performance.now() + 850;
       requestFrame();
     }
     if (hotkeyHint && typeof detail.hotkey === 'string' && detail.hotkey.trim()) {
-      hotkeyHint.textContent = `Скрыть или показать аватара: ${detail.hotkey.trim()} (резерв: Alt+Shift+Z)`;
+      hotkeyHint.textContent = `Показать или скрыть персонажа можно клавишами ${detail.hotkey.trim()}.`;
     }
   }
 
@@ -276,7 +299,8 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     anchorSelect.addEventListener('change', async () => {
       const anchor = anchorSelect.value;
       const pose = anchorPose(anchor);
-      state = { ...state, pose };
+      state = { ...state, pose, seat: null };
+      showSeat({ anchor, pose });
       viewer?.setPose?.(pose);
       animationUntil = performance.now() + 900;
       requestFrame();

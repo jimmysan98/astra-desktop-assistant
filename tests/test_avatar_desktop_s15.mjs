@@ -55,6 +55,24 @@ test('desktop avatars · motion, selection, interaction and cleanup', {skip:!exi
     await wait(170);
     assert.equal(await evaluate('avatar.getViewer().pose'), 'sitting');
     await shot(model + '-seated');
+    // A local mock window behind the transparent scene, using the same seat
+    // line as the native overlay. Never photograph the user's real desktop.
+    await evaluate(`(() => {
+      const frame = document.createElement('style');
+      frame.id = 'qa-frame';
+      frame.textContent = "body {background:#c5cee9 !important} #app-container {width:360px; margin-left:303px} " +
+        "body:before {content:'';position:absolute;inset:64% 38px -40px 38px;background:linear-gradient(#e7ecfb 36px,#f7f9ff 36px 73px,#e7eaf5 73px 74px,#fff 74px);border-radius:12px 12px 0 0;box-shadow:0 6px 28px #12225938} " +
+        "body:after {content:'‹  ›   ↻';font:20px Segoe UI;white-space:pre;position:absolute;top:calc(64% + 39px);left:56px;color:#7281a5} " +
+        "#app-container:before {content:'−    □    ×';white-space:pre;position:absolute;top:calc(64% + 6px);right:0;color:#536487} " +
+        "#canvas-container {filter:drop-shadow(-8px 9px 2px #21244832)}";
+      document.head.append(frame);
+      document.body.style.removeProperty('background');
+    })()`);
+    await setViewport(720, 514);
+    await wait(230);
+    await shot(model + '-window');
+    await evaluate("document.getElementById('qa-frame').remove();document.body.style.setProperty('background','#61779a','important')");
+    await setViewport(360, 514);
     assert.equal(await evaluate('document.querySelectorAll(".avatar-outfit").length'),
       kind === '3d' || model === 'kujira' ? 0 : 1);
     if (model === 'kujira') {

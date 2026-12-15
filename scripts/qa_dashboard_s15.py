@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
@@ -46,12 +47,15 @@ def capture_test_window(args, profile):
     if len(windows) != 1:
         raise RuntimeError("Не удалось однозначно определить окно QA.")
     target = ["--window-id", windows[0]["id"]]
-    expected = {"flows": "button:Новая команда", "workshop": "link:Новый сценарий", "editor": "button:Симуляция"}
+    expected = {"flows": "button:Новая команда", "workshop": "link:Новый сценарий",
+                "editor": "button:Симуляция", "model": "button:Помахать"}
     tree = observe("snapshot", "-i", *target, "--max-depth", "35", "--timeout-ms", "6000",
                    "--wait-for", expected[args.page], "--wait-timeout", "8000")
     if not tree["complete"] or tree["window"]["title"] != TITLE:
         raise RuntimeError("Неполный снимок тестового окна.")
-    filename = f"webview2-{args.page}{'-empty' if args.empty else ''}-{args.width}x{args.height}.png"
+    label = "-empty" if args.empty else "-long" if args.long else "-time" if args.inspector else ""
+    zoom = "-125" if args.zoom != 1 else ""
+    filename = f"webview2-{args.page}{label}-{args.width}x{args.height}{zoom}.png"
     image = observe("screenshot", *target, filename)
     if not (args.capture_dir / filename).is_file():
         raise RuntimeError("Снимок окна не сохранён.")
@@ -59,13 +63,25 @@ def capture_test_window(args, profile):
 
 
 class DemoBridge:
-    def __init__(self, empty):
+    def __init__(self, empty, long=False):
         self._commands = [] if empty else [
             dict(phrase="Пора за работу", action="say", target="Давай начнём с самого важного.", enabled=True),
             dict(phrase="Открой почту", action="url", target="https://example.org/mail", enabled=True),
             dict(phrase="Хочу играть", action="steam", target="570", enabled=False),
             dict(phrase="Запусти редактор", action="app", target=r"C:\Мои программы\Редактор.exe", enabled=True),
         ]
+        if long:
+            self._commands.extend(dict(phrase=f"Прочитай заметку номер {i+1}", action="say",
+                                       target="Подготовить список дел.", enabled=bool(i % 3)) for i in range(12))
+
+    def get_avatar(self):
+        return dict(kind="2.5d", model="kujira", label="Kujira", pose="sitting")
+
+    def get_overlay_state(self):
+        return dict(pose="sitting", anchor="window", seat="window", scale=100)
+
+    def set_avatar_anchor(self, anchor, feet):
+        return dict(anchor=anchor, pose="sitting" if anchor in ("window", "taskbar_sit") else "standing")
 
     def get_commands(self):
         return self._commands
@@ -118,7 +134,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--width", type=int, default=1080)
     parser.add_argument("--height", type=int, default=720)
-    parser.add_argument("--page", choices=("flows", "workshop", "editor"), default="flows")
+    parser.add_argument("--page", choices=("flows", "workshop", "editor", "model"), default="flows")
+    parser.add_argument("--long", action="store_true", help="Use a 16-command list")
+    parser.add_argument("--inspector", action="store_true", help="Inspect a time range node")
+    parser.add_argument("--zoom", type=float, default=1, choices=(1, 1.25))
     parser.add_argument("--empty", action="store_true")
     parser.add_argument("--timeout", type=int, default=900, help="Close this test window after N seconds")
     parser.add_argument("--capture-dir", type=Path, help="Use agent-desktop to verify, capture and close this demo")
@@ -132,7 +151,7 @@ def main():
         Thread(target=server.serve_forever, daemon=True).start()
         page = "flow_editor.html?flow=flow_work_mode" if args.page == "editor" else f"dashboard.html?tab={args.page}"
         url = f"http://127.0.0.1:{server.server_port}/dashboard/{page}"
-        window = webview.create_window(TITLE, url, js_api=DemoBridge(args.empty),
+        window = webview.create_window(TITLE, url, js_api=DemoBridge(args.empty, args.long),
                                        width=args.width, height=args.height, min_size=(420, 420),
                                        focus=False, frameless=True, easy_drag=True, background_color="#13141b")
         done = Event()
@@ -144,6 +163,17 @@ def main():
                 if not window.events.loaded.wait(20):
                     raise RuntimeError("Истекло время загрузки тестовой страницы.")
                 window.resize(args.width, args.height)
+                if args.zoom != 1:
+                    from System import Action
+
+                    def apply_zoom():
+                        window.native.browser.webview.ZoomFactor = args.zoom
+
+                    window.native.Invoke(Action(apply_zoom))
+                if args.page == "model":
+                    window.evaluate_js("""document.querySelector('[data-tab="model"]').click();true""")
+                if args.inspector and args.page == "editor":
+                    window.evaluate_js("""document.querySelector('.palette-item[data-node-key=time_range]').click();true""")
                 if args.page == "workshop" and not args.empty:
                     # Only this process's loopback page and temporary WebView2 profile.
                     window.evaluate_js("""
@@ -157,6 +187,22 @@ def main():
                         })()
                     """)
                 if args.capture_dir:
+                    if args.page == "model":
+                        for _ in range(50):
+                            if window.evaluate_js("!!document.querySelector('.model-preview[data-seat=window] canvas.kujira')"):
+                                break
+                            time.sleep(.1)
+                        else:
+                            raise TimeoutError("Персонаж не загрузился")
+                    time.sleep(.55)
+                    if args.zoom > 1:
+                        for _ in range(35):
+                            if window.evaluate_js("window.devicePixelRatio") >= args.zoom:
+                                break
+                            time.sleep(.08)
+                        else:
+                            raise TimeoutError("WebView2 не подтвердил изменение масштаба")
+                    print("CSS", window.evaluate_js("[innerWidth,innerHeight,devicePixelRatio]"), flush=True)
                     capture_test_window(args, profile)
                 else:
                     done.wait(args.timeout)

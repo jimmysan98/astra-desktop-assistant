@@ -62,9 +62,9 @@ export class WalkRig {
       const { leg, knee, foot, arm, elbow, upper, lower } = this.sides[i];
       if (!leg || !knee || !foot || !upper || !lower) continue;
       if (seated) {
-        const swing = 0.105 * Math.sin(this.time * 2.35 + i * 2.6);
-        knee.rotation.x = sign * (-1.62 + swing);
-        foot.rotation.x = sign * (0.015 - swing * 0.6);
+        const swing = (.095 + .035 * Math.sin(this.time * .72)) * Math.sin(this.time * 2.35 + i * 2.6);
+        knee.rotation.x = sign * (-1.63 + (i ? .065 : -.065) + swing);
+        foot.rotation.x = sign * (.07 - swing * .6);
         continue;
       }
       const length = upper + lower;

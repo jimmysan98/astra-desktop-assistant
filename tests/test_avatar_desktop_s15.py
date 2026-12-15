@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT.parent))
 from astra_assistant.app.assistant_services import AssistantServices
 from astra_assistant.app.avatar_library import AvatarLibrary, CHUNK_BYTES
 from astra_assistant.app.desktop_api import DesktopAPI
-from astra_assistant.app.overlay import DesktopMotion, dock_rect, SEAT_RATIO
+from astra_assistant.app.overlay import DesktopMotion, dock_rect, seat_viewport, SEAT_RATIO
 
 
 def api_at(root):
@@ -123,6 +123,29 @@ def test_walk_turn_pause_and_taskbar_seat(left, top, width, height, bar):
     assert top <= y and y + h <= bounds[3] and left <= x <= bounds[2] - w
     if bar:
         assert abs(y + round(h * SEAT_RATIO) - work[3]) <= 1
+
+
+def test_window_seat_follows_visible_edge_and_recovers_after_maximise():
+    motion = DesktopMotion()
+    work, bounds = (0, 0, 1280, 720), (0, 0, 1280, 768)
+    for time, target, seat in [
+        (0, (80, 154, 510, 536), "window"),
+        (1, (140, 231, 570, 646), "window"),
+        (2, (0, 0, 1280, 720), "taskbar_sit"),
+        (3, (150, 120, 980, 450), "window"),
+        (4, (980, 254, 1800, 570), "window"),
+    ]:
+        (x, y, w, h), pose, _ = motion.step(time, "window", True, work, bounds, target, (420, 600), .97)
+        assert pose == "sitting" and motion.seat == seat and motion.anchor == "window"
+        edge = work[3] if seat == "taskbar_sit" else target[1]
+        assert abs(y + round(h * SEAT_RATIO) - edge) <= 1
+        assert 0 <= y < edge < y + h <= bounds[3]
+        (hx, hy, hw, hh), (dx, dy, dw, dh) = seat_viewport((x,y,w,h), (420,600), bounds)
+        assert (hw, hh) == (420,600)
+        assert (round(hx+hw*dx), round(hy+hh*dy), round(hw*dw), round(hh*dh)) == (x,y,w,h)
+        assert 0 <= dx <= 1-dw+1e-8 and 0 <= dy <= 1-dh+1e-8
+        if seat == "window":
+            assert target[0] < x + w / 2 <= min(target[2], work[2]) - 66
 
 
 def test_auto_explores_then_rests_on_visible_window():

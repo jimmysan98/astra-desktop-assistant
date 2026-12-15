@@ -120,7 +120,7 @@ export class LivLivViewer extends Portrait25DViewer {
       const side = i ? 1 : -1;
       const elbow = i ? 766 : 285;
       const handX = i ? 945 : 95;
-      const rest = side * ((seated ? .62 : 0) + swing * .09);
+      const rest = side * ((seated ? .733 : 0) + swing * .09);
       const angle = i ? rest : rest * (1 - wave) + wave * (1.92 + .16 * Math.sin(u * 24));
       ctx.save();
       ctx.fillStyle = '#232544';
@@ -163,9 +163,9 @@ export class LivLivViewer extends Portrait25DViewer {
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1, stride = footPath(phase + i * .5);
       const reach = this.facing * stride.reach;
-      const x = side * (walking ? 23 : 34);
-      drawStocking(ctx,x, seated ? 584 : 720, x + (seated ? 18 * Math.sin(t * 2.25 + side) + 5 : reach * 93),
-        seated ? 803 + 8 * Math.cos(t * 2 + side) : 955 - (walking ? stride.lift * 64 : 0),
+      const x = side * (walking ? 23 : seated ? 26 : 34);
+      drawStocking(ctx,x, seated ? 584 : 720, x + (seated ? side * 13 + 15 * Math.sin(t * 2.25 + side) + 19 : reach * 93),
+        seated ? 803 + side * 6 + 8 * Math.cos(t * 2 + side) : 955 - (walking ? stride.lift * 64 : 0),
         walking ? this.direction : side, walking ? -this.facing * stride.toe * .33 : 0, i === 0);
     }
     ctx.save();
@@ -178,7 +178,7 @@ export class LivLivViewer extends Portrait25DViewer {
     ctx.restore();
     // Anchor the waist, then animate the torso, hair and facial planes in
     // their original 1024×1536 model space. The legs stay on the floor.
-    ctx.translate(0,390); ctx.rotate(-swing * .012);
+    ctx.translate(0,390); ctx.rotate(seated ? .093 + .012 * breath : -swing * .012);
     ctx.scale(.39, .357 + breath * .0016);
     ctx.translate(-526,-1080);
     ctx.save();

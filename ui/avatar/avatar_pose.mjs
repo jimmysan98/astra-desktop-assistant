@@ -8,6 +8,17 @@ const world = (vrm, name) => node(vrm, name)?.getWorldPosition(new THREE.Vector3
 // skeleton axis before applying the scene's VRM 0 half-turn to the camera fit.
 export function applyPose(vrm, sitting) {
   const right = Math.sign(node(vrm, 'rightLowerArm')?.position.x || (vrm.meta.metaVersion === '0' ? 1 : -1));
+  // Lean over the lap, with a small lateral weight shift and a compensating
+  // head turn. Reset all of these bones before each pose. This also prevents
+  // a live gaze offset from becoming the rest rotation after repeated docks.
+  const torso = (name, x, y, z) => {
+    const amount = sitting ? 1 : 0;
+    node(vrm, name)?.rotation.set(right * x * amount, y * amount, right * z * amount);
+  };
+  torso('spine', -.108, -.047, .048);
+  torso('chest', -.077, -.044, .03);
+  torso('neck', .095, -.035, -.035);
+  torso('head', .07, -.075, -.139);
   for (const side of ['left', 'right']) {
     const direction = side === 'right' ? 1 : -1;
     const sideAxis = direction * right;
@@ -15,12 +26,12 @@ export function applyPose(vrm, sitting) {
     if (sitting) {
       // Thighs extend forward, shins hang almost vertically with the heels
       // tucked slightly under the knees. Keep hands in front of the torso.
-      rotate('UpperLeg', 1.51 * right, direction * 0.035, 0);
-      rotate('LowerLeg', -1.62 * right, 0, 0);
-      rotate('Foot', 0.015 * right, -direction * 0.07, 0);
-      rotate('UpperArm', 0.23 * right, 0, -sideAxis * 1.33);
-      rotate('LowerArm', 0, direction * 0.94, -sideAxis * 0.41);
-      rotate('Hand', -right * 1.45, direction * 0.34, 0);
+      rotate('UpperLeg', (1.53 + direction * .025) * right, direction * .035, -sideAxis * .095);
+      rotate('LowerLeg', (-1.63 + direction * .065) * right, 0, sideAxis * .088);
+      rotate('Foot', .07 * right, -direction * .095, 0);
+      rotate('UpperArm', .145 * right, 0, -sideAxis * 1.36);
+      rotate('LowerArm', 0, direction * 1.07, -sideAxis * .43);
+      rotate('Hand', -right * 1.42, direction * .35, 0);
     } else {
       rotate('UpperLeg', 0, 0, 0);
       rotate('LowerLeg', 0, 0, 0);
