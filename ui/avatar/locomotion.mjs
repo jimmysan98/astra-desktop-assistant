@@ -1,9 +1,18 @@
 // Cycle length matches DesktopMotion's 0.38 viewport heights per second.
 export const WALK_HZ = 1.08;
 export const TAU = 2 * Math.PI;
-export const validPose = pose => ['standing', 'walking', 'sitting'].includes(pose);
+export const validPose = pose => ['standing', 'walking', 'sitting', 'lying'].includes(pose);
+export const lyingAnchor = anchor => anchor === 'window_lie' || anchor === 'taskbar_lie';
+export const validAnchor = anchor => lyingAnchor(anchor) ||
+  ['free', 'taskbar', 'window', 'walk', 'taskbar_sit', 'auto'].includes(anchor);
+export function poseForModel(pose, model) {
+  if (pose === 'lying' && model !== 'kujira') return 'sitting';
+  return validPose(pose) ? pose : 'standing';
+}
+export const isResting = pose => pose === 'sitting' || pose === 'lying';
+export const seatInstead = anchor => anchor === 'window_lie' ? 'window' : anchor === 'taskbar_lie' ? 'taskbar_sit' : anchor;
 export const anchorPose = anchor => (['walk', 'auto'].includes(anchor) ? 'walking'
-  : ['window', 'taskbar_sit'].includes(anchor) ? 'sitting' : 'standing');
+  : lyingAnchor(anchor) ? 'lying' : ['window', 'taskbar_sit'].includes(anchor) ? 'sitting' : 'standing');
 const limit = x => Math.max(-1, Math.min(1, x));
 
 export function footPath(phase) {

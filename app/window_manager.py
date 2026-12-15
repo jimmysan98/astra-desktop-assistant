@@ -330,7 +330,7 @@ class WindowManager:
         return self.set_click_through(target_state)
 
     def set_avatar_anchor(self, anchor: str, feet: Optional[float] = None) -> Dict[str, Any]:
-        """Set overlay anchor mode ('free' | 'taskbar' | 'window') and optional feet ratio."""
+        """Select a desktop motion or rest mode and optional feet ratio."""
         state = self.overlay.place(anchor, feet=feet)
         state["click_through"] = self.click_through_enabled
         return state

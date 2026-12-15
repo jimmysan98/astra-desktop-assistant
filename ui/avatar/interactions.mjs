@@ -1,4 +1,4 @@
-import { anchorPose } from './locomotion.mjs';
+import { anchorPose, validAnchor } from './locomotion.mjs';
 
 export function bindInteractions(controller) {
   const surface = controller.canvas.parentElement;
@@ -7,6 +7,14 @@ export function bindInteractions(controller) {
   let pressed, lastTap = 0, recentPet = 0, distance = 0, previous;
   let hideTimer, closeTimer, queued = false, moving = false;
   const api = (name, ...args) => Promise.resolve(controller.api?.[name]?.(...args));
+
+  function overHead(e, fallback) {
+    const rect = surface.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    const x = (e.clientX - rect.left) / rect.width;
+    const y = (e.clientY - rect.top) / rect.height;
+    return controller.viewer?.hitHead?.(x, y) ?? (y < fallback);
+  }
 
   function react(text, emotion = 'happy', gesture = 'none') {
     bubble.textContent = text;
@@ -18,20 +26,32 @@ export function bindInteractions(controller) {
     controller.viewer?.poke?.();
   }
 
-  function closeMenu() {
+  function closeMenu(refresh = true) {
     if (menu.hidden) return;
     menu.hidden = true;
     clearTimeout(closeTimer);
     api('hold_avatar', false).catch(() => {});
-    controller.setPose(anchorPose(controller.anchor));
-    api('get_overlay_state').then(state => controller.applyOverlayState(state)).catch(() => {});
+    if (refresh && controller.pose === 'standing' && anchorPose(controller.anchor) === 'walking') {
+      controller.setPose('walking');
+      const anchor = controller.anchor;
+      api('get_overlay_state').then(state => {
+        if (controller.anchor === anchor && menu.hidden) controller.applyOverlayState(state);
+      }).catch(() => {});
+    }
   }
 
   function openMenu(event) {
     event?.preventDefault();
     if (!menu.hidden) return closeMenu();
     bubble.hidden = true;
+    for (const button of menu.querySelectorAll('button')) {
+      if (button.hasAttribute('data-kujira-only')) button.hidden = controller.viewer?.model !== 'kujira' || !!controller.customFile;
+      if (validAnchor(button.dataset.action)) button.setAttribute('aria-pressed', String(button.dataset.action === controller.anchor));
+    }
     menu.hidden = false;
+    const rect = surface.getBoundingClientRect();
+    const half = menu.offsetHeight / 2;
+    menu.style.top = Math.max(half, Math.min(innerHeight-half, rect.top+rect.height/2)) + 'px';
     if (controller.pose === 'walking') controller.setPose('standing');
     api('hold_avatar', true).catch(() => {});
     menu.querySelector('button').focus({ preventScroll: true });
@@ -41,14 +61,16 @@ export function bindInteractions(controller) {
   menu.addEventListener('click', async e => {
     const action = e.target.closest('button')?.dataset.action;
     if (!action) return;
-    closeMenu();
+    closeMenu(!validAnchor(action));
     try {
       if (action === 'close') return;
       if (action === 'chat') return await api('on_avatar_click');
       if (action === 'wave') return react('Привет!', 'happy', 'wave');
       const result = await api('set_avatar_anchor', action, 0.97);
-      controller.applyOverlayState(result || { anchor: action, pose: anchorPose(action) });
+      if (result?.error) throw new Error(result.error);
+      controller.applyOverlayState({ anchor: action, pose: anchorPose(action), ...result });
     } catch {
+      api('get_overlay_state').then(state => controller.applyOverlayState(state)).catch(() => {});
       react('Не удалось выполнить действие', 'sad');
     }
   });
@@ -90,7 +112,11 @@ export function bindInteractions(controller) {
         if (pressed.drag) move();
         return;
       }
-      if (!menu.hidden || element !== surface || e.clientY - surface.getBoundingClientRect().top > surface.clientHeight * .42) return;
+      if (!menu.hidden || element !== surface || !overHead(e, .42)) {
+        previous = null;
+        distance = 0;
+        return;
+      }
       const now = performance.now();
       if (previous && now - previous.time < 160) {
         distance += Math.min(30, Math.hypot(e.screenX - previous.x, e.screenY - previous.y));
@@ -114,7 +140,7 @@ export function bindInteractions(controller) {
         api('on_avatar_click').catch(() => {});
       } else {
         lastTap = now;
-        const head = e.clientY - surface.getBoundingClientRect().top < surface.clientHeight * .38;
+        const head = overHead(e, .38);
         react(head ? 'Привет!' : 'Я слушаю', head ? 'happy' : 'surprised', head ? 'wave' : 'none');
       }
     });

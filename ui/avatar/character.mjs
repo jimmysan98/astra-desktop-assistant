@@ -1,7 +1,7 @@
 // A fixed allowlist keeps untrusted URLs and remote resources out of avatar messages.
 // Custom local files are accepted strictly as validated binary buffers/Blobs (zero network fetches).
 export { validateImageBuffer, validateVrmBuffer } from './avatar_validator.mjs';
-import { validPose } from './locomotion.mjs';
+import { poseForModel, validPose } from './locomotion.mjs';
 
 async function localAsset(state) {
   if (state.customFile) return state.customFile;
@@ -62,7 +62,7 @@ export async function loadCharacter(canvas, state = {}, preview = false) {
       const { dressPortrait } = await import('./illustrated_body.mjs');
       dressPortrait(viewer);
     }
-    if (validPose(state.pose)) viewer.setPose?.(state.pose);
+    if (validPose(state.pose)) viewer.setPose?.(poseForModel(state.pose, customFile ? null : viewer.model));
     return viewer;
   } catch (error) {
     viewer.dispose();

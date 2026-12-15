@@ -25,7 +25,9 @@ from qa_dashboard_s15 import Assets
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 os.environ["ASTRA_OFFLINE"] = "1"
-from astra_assistant.app.overlay import SEAT_RATIO, configure_webview_composition, dock_rect, prepare_form, seat_viewport
+from astra_assistant.app.overlay import (
+    LYING_RATIO, SEAT_RATIO, configure_webview_composition, dock_rect, initial_pose, prepare_form, seat_viewport,
+)
 from astra_assistant.app.window_manager import Win32Utils
 
 
@@ -109,12 +111,12 @@ def check_windows(plate, avatar):
     monitor = back.left, back.top, back.right, back.bottom
     target = back.left + 12, back.top + 154, back.right - 10, back.bottom - 85
 
-    def place(box, seated=False):
+    def place(box, mode="free"):
         nonlocal width, height
-        host, viewport = seat_viewport(box, initial[2:], monitor) if seated else (box, None)
+        host, viewport = seat_viewport(box, initial[2:], monitor) if mode != "free" else (box, None)
         assert host[2:] == initial[2:]
         user.SetWindowPos(fg, -1, *host, 0x4010)
-        state = dict(pose="sitting" if seated else "standing", viewport=viewport)
+        state = dict(anchor=mode, pose=initial_pose(mode), viewport=viewport)
         avatar.evaluate_js(f"avatarController.applyOverlayState({json.dumps(state)});true")
         for _ in range(40):
             time.sleep(.025)
@@ -151,15 +153,20 @@ def check_windows(plate, avatar):
               centre[0] == fg, "bypass", bypass, "restored", restored, flush=True)
         if not (all(through) and rgb == [0xCF9262, 0x8FBB5B] and centre[0] == fg and bypass and restored):
             failures.append(model)
-        for mode, edge in (("window", target[1]), ("taskbar_sit", work[3])):
-            place(dock_rect(work, target, initial[2:], mode, .97, bounds=monitor), True)
+        cases = [("window", target[1]), ("taskbar_sit", work[3])]
+        if model == "kujira":
+            cases.extend([("window_lie", target[1]), ("taskbar_lie", work[3])])
+        for mode, edge in cases:
+            place(dock_rect(work, target, initial[2:], mode, .97, bounds=monitor), mode)
             time.sleep(.55)
             # Verify occupied silhouette on both sides of the real contact
             # line on the test panel, including the tiny 48 px taskbar case.
-            if abs(bounds.top + round(height * SEAT_RATIO) - edge) > 1:
+            contact = LYING_RATIO if initial_pose(mode) == "lying" else SEAT_RATIO
+            pose = avatar.evaluate_js("avatar.getViewer().pose")
+            if pose != initial_pose(mode) or abs(bounds.top + round(height * contact) - edge) > 1:
                 raise AssertionError(f"Смещение опоры у {model}, {mode}")
             missing = []
-            for y in (.36, SEAT_RATIO, .83):
+            for y in (.36, contact, .83):
                 if not any(root(point(x/100, y)) == fg for x in range(24, 80, 2)):
                     missing.append(y)
                     failures.append(f"{model} {mode} y={y}")

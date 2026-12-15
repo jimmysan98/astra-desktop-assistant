@@ -817,6 +817,7 @@
   content: '−  □  ×'; position: absolute; top: 4px; right: 10px; font-size: 11px; white-space: pre;
 }
 .model-preview[data-seat="window"] .model-stage { width: 82%; left: 17%; }
+.model-preview[data-pose="lying"] .model-stage { width: 98%; left: 1%; }
 .model-preview[data-seat="taskbar"] .preview-ledge {
   left: 0; right: 0; border-radius: 0; border-top: 1px solid #eff2ff;
   background: linear-gradient(135deg, #e6edfce8, #cdd8f2e8); align-items: center;

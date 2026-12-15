@@ -1,7 +1,7 @@
-import { AvatarCues, SEAT_RATIO } from '../avatar/avatar_motion.mjs';
+import { AvatarCues, LYING_RATIO, SEAT_RATIO } from '../avatar/avatar_motion.mjs';
 import { LipsyncController } from '../avatar/lipsync.js';
 import { loadCharacter, validateImageBuffer, validateVrmBuffer } from '../avatar/character.mjs';
-import { anchorPose, validPose } from '../avatar/locomotion.mjs';
+import { anchorPose, isResting, poseForModel, seatInstead, validAnchor, validPose } from '../avatar/locomotion.mjs';
 
 export async function loadModelPreview(canvas, status, cueButtons) {
   const api = window.pywebview?.api;
@@ -14,7 +14,6 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   const hotkeyHint = connected ? document.getElementById('avatar-hotkey-hint') : null;
   const seatHint = connected ? document.getElementById('avatar-seat-hint') : null;
   const scene = canvas.closest?.('.model-preview');
-  scene?.style.setProperty('--seat', SEAT_RATIO * 100 + '%');
   const models = connected ? document.getElementById('avatar-model') : null;
   const credit = connected ? document.getElementById('avatar-credit') : null;
   const scale = connected ? document.getElementById('avatar-scale') : null;
@@ -35,6 +34,8 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   let disposed = false;
   let loadToken = 0;
   let frameId = null;
+  let restTimer = null;
+  let anchorVersion = 0;
   let animationUntil = 0;
   let previousTime = null;
   let viewer = null;
@@ -52,25 +53,37 @@ export async function loadModelPreview(canvas, status, cueButtons) {
 
   function showSeat(detail) {
     if (!scene) return;
-    const seated = detail.pose === 'sitting';
-    const onBar = (detail.seat || detail.anchor || anchorSelect?.value) === 'taskbar_sit';
+    const seated = isResting(detail.pose);
+    const lying = detail.pose === 'lying';
+    const anchor = detail.anchor || anchorSelect?.value;
+    const onBar = seatInstead(detail.seat || anchor) === 'taskbar_sit';
     const next = !seated ? '' : onBar ? 'taskbar' : 'window';
-    if (scene.dataset.seat !== next) {
+    if (scene.dataset.seat !== next || scene.dataset.pose !== detail.pose) {
+      scene.style.setProperty('--seat', (lying ? LYING_RATIO : SEAT_RATIO) * 100 + '%');
+      scene.dataset.pose = detail.pose;
       scene.dataset.seat = next;
       viewer?.resize();
     }
     if (seatHint) {
       seatHint.hidden = !seated;
-      seatHint.textContent = !seated ? '' : onBar
-        ? (detail.anchor === 'window' ? 'Над окном мало места. Пока персонаж сидит на панели задач.' :
-          'Размер подстраивается под высоту панели, чтобы ступни оставались на экране.')
-        : 'Персонаж следует за верхним краем активного окна.';
+      if (!seated) seatHint.textContent = '';
+      else if (onBar && seatInstead(anchor) === 'window') {
+        seatHint.textContent = lying ? 'Над окном мало места. Пока Kujira лежит на панели задач.'
+          : 'Над окном мало места. Пока персонаж сидит на панели задач.';
+      } else if (lying) {
+        seatHint.textContent = onBar ? 'Kujira опирается локтями на панель задач.'
+          : 'Kujira лежит на верхнем краю окна и перемещается вместе с ним.';
+      } else {
+        seatHint.textContent = onBar ? 'Размер подстраивается под высоту панели, чтобы ступни оставались на экране.'
+          : 'Персонаж следует за верхним краем активного окна.';
+      }
     }
   }
 
   function cancelFrame() {
     if (frameId !== null) cancelAnimationFrame(frameId);
-    frameId = previousTime = null;
+    clearTimeout(restTimer);
+    restTimer = frameId = previousTime = null;
   }
 
   function releaseViewer() {
@@ -90,10 +103,15 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     lipsync.applyToVRM(viewer.vrm, cues.surpriseMouth);
     viewer.render(dt, cues);
     if (active) requestFrame();
+    else if (viewer.model === 'kujira' && isResting(viewer.pose)) {
+      restTimer = setTimeout(requestFrame, 1000 / 15);
+    }
     else previousTime = null;
   }
 
   function requestFrame() {
+    clearTimeout(restTimer);
+    restTimer = null;
     if (viewer && visible && !document.hidden && !disposed && frameId === null) {
       frameId = requestAnimationFrame(draw);
     }
@@ -121,8 +139,13 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       return null;
     }
     viewer = nextViewer;
-    showSeat({ ...state, ...next });
-    if (credit) credit.hidden = viewer.model !== 'kujira';
+    const kujira = viewer.model === 'kujira' && !customFile;
+    if (anchorSelect) {
+      if (!kujira) anchorSelect.value = seatInstead(anchorSelect.value);
+      for (const opt of anchorSelect.querySelectorAll('[data-kujira-only]')) opt.disabled = opt.hidden = !kujira;
+    }
+    showSeat({ ...state, ...next, pose: viewer.pose, anchor: anchorSelect?.value });
+    if (credit) credit.hidden = !kujira;
     cues = new AvatarCues(viewer.vrm);
     status.textContent = formatStatus(next, viewer);
     for (const button of cueButtons) button.disabled = false;
@@ -150,15 +173,17 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     customLabel = '';
     setFileNote();
     try {
-      const next = { ...item, custom: item.model === 'white-haired-girl', pose: state.pose, direction: state.direction };
+      const next = { ...item, custom: item.model === 'white-haired-girl', pose: poseForModel(state.pose, item.model),
+        direction: state.direction, seat: item.model === 'kujira' ? state.seat : seatInstead(state.seat) };
       if (!await load(next)) return;
       const saved = await api?.set_avatar?.(next.kind, next.model);
       if (saved?.error) throw new Error(saved.error);
-      state = { ...next, ...saved, model: next.model };
+      state = { ...next, ...saved, model: next.model, anchor: anchorSelect?.value };
     } catch (error) {
       state = prev.state;
       customFile = prev.customFile;
       customLabel = prev.customLabel;
+      if (anchorSelect && prev.state.anchor) anchorSelect.value = prev.state.anchor;
       setFileNote(error?.message || 'Не удалось сменить персонажа.', true);
       await load(state).catch(() => {});
     } finally {
@@ -174,7 +199,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     // Without a model selector there is no recovery UI. Let the caller
     // handle the error once loadCharacter has released the failed viewer.
     if (!models || state.kind === '2d') throw error;
-    state = { kind: '2d', model: 'astra-vector', pose: state.pose };
+    state = { kind: '2d', model: 'astra-vector', pose: poseForModel(state.pose) };
     await load(state);
     showChoices();
     setFileNote('Выбранную модель не удалось открыть. Показана встроенная Астра.', true);
@@ -274,16 +299,18 @@ export async function loadModelPreview(canvas, status, cueButtons) {
 
   function applyOverlayHint(detail) {
     if (!detail || typeof detail !== 'object') return;
-    if (anchorSelect && ['free', 'taskbar', 'window', 'walk', 'taskbar_sit', 'auto'].includes(detail.anchor)) {
-      anchorSelect.value = detail.anchor;
+    const model = customFile ? null : viewer?.model || state.model;
+    if (anchorSelect && validAnchor(detail.anchor)) {
+      anchorSelect.value = model === 'kujira' ? detail.anchor : seatInstead(detail.anchor);
     }
     if (scale && Number.isInteger(detail.scale)) {
       scale.value = detail.scale;
       scaleValue.textContent = detail.scale + '%';
     }
     if (validPose(detail.pose)) {
-      state = { ...state, pose: detail.pose, seat: detail.seat, direction: detail.direction || state.direction };
-      showSeat(detail);
+      state = { ...state, pose: poseForModel(detail.pose, model), anchor: anchorSelect?.value,
+        seat: detail.seat, direction: detail.direction || state.direction };
+      showSeat(state);
       viewer?.setPose?.(state.pose);
       if (viewer) viewer.direction = state.direction || 1;
       animationUntil = performance.now() + 850;
@@ -295,20 +322,22 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   }
 
   if (anchorSelect) {
-    api?.get_overlay_state?.().then(applyOverlayHint).catch(() => {});
+    api?.get_overlay_state?.().then(data => {
+      if (!disposed && !anchorVersion) applyOverlayHint(data);
+    }).catch(() => {});
     anchorSelect.addEventListener('change', async () => {
+      const version = ++anchorVersion;
+      const previous = state;
       const anchor = anchorSelect.value;
-      const pose = anchorPose(anchor);
-      state = { ...state, pose, seat: null };
-      showSeat({ anchor, pose });
-      viewer?.setPose?.(pose);
-      animationUntil = performance.now() + 900;
-      requestFrame();
+      applyOverlayHint({ anchor, pose: anchorPose(anchor), seat: null });
       try {
         const res = await api?.set_avatar_anchor?.(anchor, .97);
-        if (res) applyOverlayHint(res);
+        if (res?.error) throw new Error(res.error);
+        if (!disposed && version === anchorVersion && res) applyOverlayHint(res);
       } catch {
-        setFileNote('Привязка показана в предпросмотре.', false);
+        if (disposed || version !== anchorVersion) return;
+        applyOverlayHint({ ...previous, anchor: previous.anchor || 'free' });
+        setFileNote('Не удалось сохранить положение персонажа.', true);
       }
     }, { signal });
     window.addEventListener('astra-overlay', ({ detail }) => applyOverlayHint(detail), { signal });

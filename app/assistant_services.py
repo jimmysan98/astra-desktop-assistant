@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from .providers.llm import _MODES
 from .action_targets import local_executable, web_url
 from .avatar_library import AvatarLibrary, KINDS
-from .overlay import ANCHORS
+from .overlay import ANCHORS, LYING_TO_SITTING
 from . import cloud_ai
 from .cloud_session import CloudSession
 from .voice_access import VoiceAccess, offline
@@ -200,6 +200,8 @@ class AssistantServices:
                         self.avatar_model = self.avatars.resolve(self.avatar, data["avatar_model"])["model"]
                     except (ValueError, OSError):
                         pass  # a missing local asset must not invalidate the rest of the profile
+                if self.avatar_model != "kujira":
+                    self.avatar_anchor = LYING_TO_SITTING.get(self.avatar_anchor, self.avatar_anchor)
                 # A removable search root can disappear between launches.
                 from_disk = {**DEFAULT, **data["profile"]}
                 self.profile = self.validate(from_disk, check_folder=False)
@@ -243,10 +245,15 @@ class AssistantServices:
                 raise ValueError("Выберите 2D, 2.5D или 3D.")
             if avatar_model is not None and (avatar_model != self.avatar_model or avatar != self.avatar):
                 self.avatars.resolve(avatar, avatar_model)
-            avatar_anchor = self.avatar_anchor if avatar_anchor is None else avatar_anchor
+            if avatar_anchor is None:
+                avatar_anchor = self.avatar_anchor
+                if avatar_model != "kujira":
+                    avatar_anchor = LYING_TO_SITTING.get(avatar_anchor, avatar_anchor)
             avatar_scale = self.avatar_scale if avatar_scale is None else avatar_scale
             if avatar_anchor not in ANCHORS:
                 raise ValueError("Неизвестная позиция")
+            if avatar_anchor in LYING_TO_SITTING and avatar_model != "kujira":
+                raise ValueError("Лечь на опору может только Kujira.")
             if type(avatar_scale) is not int or not 35 <= avatar_scale <= 120:
                 raise ValueError("Размер аватара от 35 до 120%.")
             self.root.mkdir(parents=True, exist_ok=True)

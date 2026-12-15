@@ -6,7 +6,7 @@ import { AstraWebSocket, onPywebviewReady } from '../shared/ws_client.mjs';
 import { AvatarCues, screenPointToGaze } from './avatar_motion.mjs';
 import { LipsyncController } from './lipsync.js';
 import { loadCharacter } from './character.mjs';
-import { anchorPose, validPose } from './locomotion.mjs';
+import { anchorPose, isResting, poseForModel, seatInstead, validAnchor, validPose } from './locomotion.mjs';
 import { bindInteractions } from './interactions.mjs';
 
 const ANIMATED_BONES = ['head', 'neck', 'chest', 'spine'];
@@ -124,6 +124,7 @@ class AvatarController {
     }
     this.isReady = false;
     this._lastError = null;
+    this.interactions?.closeMenu(false);
     this.recoverButton.hidden = true;
     this.custom = state?.custom;
     this.customFile = nextFile;
@@ -140,6 +141,8 @@ class AvatarController {
     this.loadingOverlay.hidden = false;
     try {
       this.viewer = await loadCharacter(this.canvas, { ...state, kind: nextKind, pose: this.pose, direction: this.direction });
+      this.pose = poseForModel(this.pose, nextFile ? null : this.viewer.model);
+      if (nextFile || this.viewer.model !== 'kujira') this.anchor = seatInstead(this.anchor);
       this.viewer.setPose?.(this.pose);
       this.viewer.direction = this.direction;
       const vrm = this.viewer.vrm;
@@ -168,7 +171,9 @@ class AvatarController {
   }
 
   setPose(pose) {
-    const next = validPose(pose) ? pose : 'standing';
+    // Overlay sync can arrive before the character assets finish decoding.
+    const next = this.viewer ? poseForModel(pose, this.customFile ? null : this.viewer.model)
+      : validPose(pose) ? pose : 'standing';
     if (this.pose === next && this.viewer?.pose === next) return;
     this.pose = next;
     if (!this.viewer || !this.isReady) return;
@@ -179,7 +184,7 @@ class AvatarController {
 
   applyOverlayState(detail) {
     if (!detail || typeof detail !== 'object') return;
-    if ('viewport' in detail || detail.pose && detail.pose !== 'sitting') {
+    if ('viewport' in detail || detail.pose && !isResting(detail.pose)) {
       const rect = detail.viewport;
       const [x,y,w,h] = Array.isArray(rect) && rect.length === 4 &&
         rect.every(n => Number.isFinite(n) && n >= 0 && n <= 1) ? rect : [0,0,1,1];
@@ -192,8 +197,9 @@ class AvatarController {
         this.viewer?.resize();
       }
     }
-    if (['free', 'taskbar', 'window', 'walk', 'taskbar_sit', 'auto'].includes(detail.anchor)) {
-      this.anchor = detail.anchor;
+    if (validAnchor(detail.anchor)) {
+      this.anchor = this.viewer && (this.viewer.model !== 'kujira' || this.customFile)
+        ? seatInstead(detail.anchor) : detail.anchor;
     }
     if (detail.direction === -1 || detail.direction === 1) {
       this.direction = detail.direction;
@@ -341,6 +347,7 @@ class AvatarController {
     const hidden = document.hidden || this.pageHidden || this.fullscreen || this.overlayHidden;
     this.container.hidden = hidden;
     if (hidden) {
+      this.interactions?.closeMenu(false);
       if (this.frameId !== null) cancelAnimationFrame(this.frameId);
       clearTimeout(this.frameTimer);
       this.frameId = null;

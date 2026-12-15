@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import test from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
+import { edge, openEdge, until } from './dashboard_edge.mjs';
+import { anchorPose, poseForModel, seatInstead } from '../ui/avatar/locomotion.mjs';
+
+const options = { skip: !existsSync(edge), timeout: 65000 };
+function fixture() {
+  window.selected = {model:'kujira', kind:'2.5d'};
+  window.where = {anchor:'window',pose:'sitting',seat:'window'};
+  window.transitions = [];
+  window.pywebview = {api:{
+    get_avatar: async () => selected,
+    get_overlay_state: async () => where,
+    set_avatar: async (kind,model) => (window.selected = {kind,model}),
+    set_avatar_anchor: async anchor => {
+      const pose = anchor.endsWith('_lie') ? 'lying' : ['window','taskbar_sit'].includes(anchor) ? 'sitting' : 'standing';
+      window.transitions.push(anchor);
+      return window.where={anchor,pose,seat:anchor};
+    }
+  }};
+}
+
+test('Rest modes keep the original support when switching models', () => {
+  for (const [anchor,seat] of [['window_lie','window'],['taskbar_lie','taskbar_sit']]) {
+    assert.equal(anchorPose(anchor),'lying');
+    assert.equal(seatInstead(anchor),seat);
+    assert.equal(poseForModel('lying','kujira'),'lying');
+    assert.equal(poseForModel('lying','white-haired-girl'),anchorPose(seat));
+  }
+});
+
+// Executed in the page. Compare actual alpha masks across a complete kick cycle.
+function scanPose() {
+  const v = avatar.getViewer(), {width:w, height:h} = v.surface;
+  const lying = v.pose === 'lying', edge = Math.round(h*v.feetRatio);
+  const shoes = new Set(), fins = new Set();
+  for (let i=0;i<21;i++) {
+    v.elapsed = i/5;
+    v.render(0);
+    const pixels = v.ctx.getImageData(0,0,w,h).data;
+    const opaque = (x,y) => pixels[4*(y*w+x)+3] > 20;
+    for (let x=0;x<w;x++) if (opaque(x,0) || opaque(x,h-1)) return 'vertical clipping at '+i;
+    for (let y=0;y<h;y++) if (opaque(0,y) || opaque(w-1,y)) return 'horizontal clipping at '+i;
+    for (const x of (lying ? [.25,.34] : [.44,.52])) {
+      const px=Math.floor(x*w);
+      if (![0,1,2,3].some(d=>opaque(px,edge-d))) return 'lost support at '+x+' '+i;
+    }
+    const count = (left,top,right,bottom) => {
+      let total = 0;
+      for(let x=Math.floor(left*w);x<right*w;x+=2) for(let y=Math.floor(top*h);y<bottom*h;y+=2) {
+        if (opaque(x,y)) total++;
+      }
+      return total;
+    };
+    shoes.add(lying ? count(.80,.03,.99,.34) : count(.69,.79,.93,.97));
+    fins.add(lying ? count(.57,.01,.78,.34) : count(.16,.74,.43,.97));
+  }
+  return {shoes:shoes.size, fins:fins.size};
+}
+
+test('Kujira · moving feet, stable contact, head hit area and rest menu',options,async t=>{
+  const {navigate, evaluate, setViewport, shot, events, command, click} = await openEdge(t,fixture,process.env.ASTRA_TEST_SHOTS_DIR);
+  async function assertMotion() {
+    const scan = await evaluate('('+scanPose.toString()+')()');
+    assert.ok(scan.shoes > 5 && scan.fins > 5, JSON.stringify(scan));
+  }
+  await setViewport(890,684);
+  await navigate('avatar/avatar.html');
+  await until(()=>evaluate('window.avatar?.isReady() && avatar.getViewer().model==="kujira"'),'Kujira');
+  await evaluate(`(() => {
+    const scene=document.createElement('style');
+    scene.id='scene';
+    scene.textContent="body{background:radial-gradient(ellipse at 50% 110%, #5575ab,#263d70 45%,#0d1937 100%) !important;}"+
+      "#app-container{width:490px; height:648px; margin-left:307px; top:5px}"+
+      "body:before{content:'';position:absolute;left:40px;right:40px;top:420px;bottom:24px;background:linear-gradient(180deg,#1a2246,#151c3a 44px,#283862 45px,#242d50 46px,#162040 91px,#344572 92px,#1e2c54 93px,#172442);border:2px solid #8ba1da;border-radius:14px;box-shadow:0 12px 23px #10193a77}"+
+      "body:after{content:'‹    ›      ↻';white-space:pre;position:absolute;left:70px;top:472px;color:#b5ccec;font:22px Segoe UI}"+
+      "#canvas-container{filter:drop-shadow(0 0 2px #c6d4ff82) drop-shadow(-4px 7px 4px #0a0c2330)}";
+    document.head.append(scene);
+    avatar.getViewer().resize();
+  })()`);
+  await wait(200);
+  assert.equal(await evaluate('avatar.getViewer().pose'),'sitting');
+  await assertMotion();
+  await shot('kujira-perch');
+  await evaluate(`(() => {
+    const element=document.querySelector('#app-container');
+    element.style.cssText='width:680px;height:412px;margin-left:56px;top:123px';
+    avatar.setPose('lying');
+    avatar.getViewer().resize();
+  })()`);
+  await wait(200);
+  await assertMotion();
+  await shot('kujira-lying');
+  assert.equal(await evaluate('avatar.getViewer().pose'),'lying');
+  assert.equal(await evaluate('avatar.getViewer().feetRatio'),.72);
+  const mouse = async (x,y,button='left') => {
+    for (const type of ['mousePressed','mouseReleased']) {
+      await command('Input.dispatchMouseEvent',{type,x,y,button,clickCount:1});
+    }
+  };
+  await mouse(628,210);
+  assert.equal(await evaluate("document.getElementById('reaction').textContent"),'Я слушаю');
+  await wait(510);
+  await mouse(251,284);
+  assert.equal(await evaluate("document.getElementById('reaction').textContent"),'Привет!');
+  await wait(460);
+  await shot('kujira-lying-wave');
+  await evaluate("document.getElementById('scene').remove();document.getElementById('app-container').removeAttribute('style')");
+  await setViewport(147,210,1.25);
+  for (const anchor of ['taskbar_lie','window_lie','taskbar_sit']) {
+    await mouse(50,100,'right');
+    await until(()=>evaluate("!document.getElementById('avatar-menu').hidden"),'right click');
+    assert.ok(await evaluate(`[...document.querySelectorAll('#avatar-menu button:not([hidden])')].every(b=>{
+      const r=b.getBoundingClientRect();
+      return r.left>=0 && r.top>=0 && r.bottom<=innerHeight && r.right<=innerWidth && b.scrollWidth<=b.clientWidth;
+    })`),'small menu fits the WebView');
+    await click('[data-action="'+anchor+'"]');
+    await until(()=>evaluate(`avatar.getOverlayState().anchor==='${anchor}' && avatar.getPose()==='${anchorPose(anchor)}'`),'apply '+anchor);
+  }
+  assert.deepEqual(await evaluate('transitions'),['taskbar_lie','window_lie','taskbar_sit']);
+  assert.deepEqual(events.filter(e=>e.method==='Runtime.exceptionThrown').map(e=>e.params.exceptionDetails.text),[]);
+});

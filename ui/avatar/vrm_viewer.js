@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { applyPose, framePose, measurePose } from './avatar_pose.mjs';
 import { renderScale } from './avatar_motion.mjs';
-import { validPose, WalkRig } from './locomotion.mjs';
+import { poseForModel, WalkRig } from './locomotion.mjs';
 import { validateVrmBuffer } from './avatar_validator.mjs';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
@@ -202,7 +202,7 @@ export class VRMViewer {
   }
 
   setPose(name) {
-    const next = validPose(name) ? name : 'standing';
+    const next = poseForModel(name);
     if (next === this.pose && this.frames.has(next)) return;
     this.pose = next;
     if (!this.vrm) return;

@@ -101,8 +101,16 @@ class DesktopAPI:
     def set_avatar(self, kind, model=None):
         if not getattr(self, "_runtime", None):
             raise RuntimeError("Локальный сервис не запущен")
-        self._runtime.services.save(avatar=kind, avatar_model=model)
-        state = self.get_avatar()
+        svc = self._runtime.services
+        with svc.lock:
+            previous_anchor = svc.avatar_anchor
+            svc.save(avatar=kind, avatar_model=model)
+            anchor = svc.avatar_anchor
+            state = self.get_avatar()
+        # Switching away from Kujira keeps the same ledge, in a supported pose.
+        wm = getattr(self, "window_manager", None)
+        if anchor != previous_anchor and wm and hasattr(wm, "set_avatar_anchor"):
+            wm.set_avatar_anchor(anchor, feet=.97)
         self._runtime.pipeline.emit("avatar.cue", **state)
         return state
 

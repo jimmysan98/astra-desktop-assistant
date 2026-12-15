@@ -12,8 +12,13 @@ import time
 from typing import Optional, Tuple
 
 log = logging.getLogger("astra.overlay")
-ANCHORS = ("free", "taskbar", "window", "taskbar_sit", "walk", "auto")
-POSES = ("standing", "sitting", "walking")
+LYING_TO_SITTING = {"window_lie": "window", "taskbar_lie": "taskbar_sit"}
+WINDOW_ANCHORS = ("window", "window_lie")
+TASKBAR_REST = ("taskbar_sit", "taskbar_lie")
+FOLLOW_FOCUS = (*WINDOW_ANCHORS, "auto")
+REST_POSES = ("sitting", "lying")
+ANCHORS = ("free", "taskbar", "walk", "auto", *WINDOW_ANCHORS, *TASKBAR_REST)
+POSES = ("standing", "walking", *REST_POSES)
 COLOR_KEY = (1, 2, 3)
 DWMWA_SYSTEMBACKDROP_TYPE = 38
 DWMSBT_NONE = 1
@@ -32,12 +37,18 @@ WINDOWS = sys.platform == "win32"
 
 Rect = Tuple[int, int, int, int]
 SEAT_RATIO = 0.64
+# Contact lines also live in ui/avatar/avatar_motion.mjs. A prone figure
+# occupies a wide, low rectangle inside the same transparent host window.
+LYING_RATIO = 0.72
+LYING_ASPECT = 1.65
 WALK_HEIGHTS_PER_SECOND = 0.38
 
 
 def initial_pose(anchor: str) -> str:
     if anchor in ("walk", "auto"):
         return "walking"
+    if anchor in LYING_TO_SITTING:
+        return "lying"
     return "sitting" if anchor in ("window", "taskbar_sit") else "standing"
 
 
@@ -54,11 +65,12 @@ def _valid_window_rect(work: Rect, target: Optional[Rect]) -> bool:
 
 
 def dock_pose(work: Rect, target: Optional[Rect], anchor: str) -> str:
-    """Return 'sitting' when docking on top of an active window with headroom, else 'standing'."""
-    if anchor != "window":
+    """Rest only on a visible ledge with sufficient space for the character."""
+    if anchor not in WINDOW_ANCHORS:
         return initial_pose(anchor)
-    if _valid_window_rect(work, target) and (target[1] - work[1]) >= MIN_WINDOW_HEADROOM:
-        return "sitting"
+    if (_valid_window_rect(work, target) and target[1] - work[1] >= MIN_WINDOW_HEADROOM
+            and work[3] - target[1] >= 32):
+        return initial_pose(anchor)
     return "standing"
 
 
@@ -83,21 +95,32 @@ def dock_rect(work: Rect, target: Optional[Rect], base: Tuple[int, int], anchor:
     fit = min(1.0, work_w / max(1, base[0]), work_h / max(1, base[1]))
     width, height = (max(1, round(d * fit)) for d in base)
     right = x1 - 16
-    if dock_pose(work, target, anchor) == "sitting":
-        edge = y1 if anchor == "taskbar_sit" else target[1]
+    pose = dock_pose(work, target, anchor)
+    if pose in REST_POSES:
+        if pose == "lying":
+            seated = LYING_RATIO
+            height = min(height, max(1, round(width / LYING_ASPECT)))
+            width = min(width, max(1, round(height * LYING_ASPECT)))
+        edge = y1 if anchor in TASKBAR_REST else target[1]
         bottom = bounds[3] if bounds else y1
         if bottom - edge < 32:
             # Vertical or auto-hidden taskbar. Keep the entire figure visible.
             edge = bottom - round(height * (1.0 - seated))
         scale = min(1.0, (edge - y0) / max(1, seated * height),
                     (bottom - edge) / max(1, (1.0 - seated) * height))
-        width = max(1, round(width * scale))
-        height = max(1, round(height * scale))
-        if anchor == "window":
-            # Keep the pelvis over the visible part of the title bar, clear
-            # of the caption buttons, including windows straddling monitors.
+        if anchor in WINDOW_ANCHORS:
             start, end = max(x0, target[0]), min(x1, target[2])
             span = end - start
+            if pose == "lying":
+                # Keep the elbows over the window and spare the caption buttons.
+                scale = min(scale, max(96, span - min(128, span // 4)) / width)
+        width = max(1, round(width * scale))
+        height = max(1, round(height * scale))
+        if anchor == "window_lie":
+            right = start + min(24, max(0, (span - width) // 4)) + width
+        elif anchor == "window":
+            # Keep the pelvis over the visible part of the title bar, clear
+            # of the caption buttons, including windows straddling monitors.
             inset = max(width // 2 + 8, min(150, round(.23 * span)))
             centre = max(start + span // 2, end - inset)
             right = centre + width // 2
@@ -109,7 +132,7 @@ def dock_rect(work: Rect, target: Optional[Rect], base: Tuple[int, int], anchor:
 
 
 def seat_viewport(figure: Rect, base: Tuple[int, int], bounds: Rect):
-    """Place a sitting figure inside a stable native WebView2 surface.
+    """Place a resting figure inside a stable native WebView2 surface.
 
     Rapidly shrinking and growing a layered WebView2 swaps its compositor
     buffers, which can drop the GPU context. Resize only the inner scene.
@@ -147,12 +170,12 @@ class DesktopMotion:
                 mode = "walk"
             else:
                 mode = "window" if dock_pose(work, target, "window") == "sitting" else "taskbar_sit"
-        # A maximised window has no top ledge. Keep sitting at the taskbar
+        # A maximised window has no top ledge. Rest at the taskbar
         # until a window has enough headroom again. Preserve the user's mode.
-        if mode == "window" and dock_pose(work, target, mode) != "sitting" and bounds[3] - work[3] >= 32:
-            mode = "taskbar_sit"
+        if mode in WINDOW_ANCHORS and dock_pose(work, target, mode) == "standing" and bounds[3] - work[3] >= 32:
+            mode = "taskbar_lie" if mode == "window_lie" else "taskbar_sit"
         pose = dock_pose(work, target, mode)
-        self.seat = mode if pose == "sitting" else None
+        self.seat = mode if pose in REST_POSES else None
         left, top, width, height = dock_rect(work, target, base, mode, feet, bounds=bounds)
         if mode == "walk":
             margin = min(12, max(0, (work[2] - work[0] - width) // 2))
@@ -166,7 +189,7 @@ class DesktopMotion:
                 left = work[0] + margin + round(span * self.progress)
             else:
                 pose = "standing"
-        elif mode == "taskbar_sit":
+        elif mode in TASKBAR_REST:
             # Preserve the previous screen position when the character rests.
             left = work[0] + round(self.progress * (work[2] - work[0] - width))
         interval = 33 if pose == "walking" else 250 if anchor == "auto" else 0
@@ -433,7 +456,7 @@ class DesktopOverlay:
             return {
                 "anchor": self.anchor,
                 "pose": self.pose,
-                "seat": self.motion.seat if self.pose == "sitting" else None,
+                "seat": self.motion.seat if self.pose in REST_POSES else None,
                 "viewport": self.viewport,
                 "direction": self.motion.direction,
                 "scale": self.scale,
@@ -520,6 +543,8 @@ class DesktopOverlay:
                 self.feet = float(feet)
             self.pose = initial_pose(anchor)
             self._applied = None
+            self.viewport = None
+            self.motion.seat = None
         self._schedule()
         self._emit_ui_state()
         return self.get_state()
@@ -568,7 +593,7 @@ class DesktopOverlay:
             if ((WINDOWS and dwm.DwmGetWindowAttribute(target, 9, ct.byref(rect), ct.sizeof(rect)) == 0)
                     or user.GetWindowRect(target, ct.byref(rect))):
                 window_rect = _rect(rect)
-        monitor = user.MonitorFromWindow(target if useful and anchor in ("window", "auto") else self.hwnd, 2)
+        monitor = user.MonitorFromWindow(target if useful and anchor in FOLLOW_FOCUS else self.hwnd, 2)
         if anchor == "free" and self._free_origin and self._applied is None:
             x, y = self._free_origin
             monitor = user.MonitorFromPoint(wt.POINT(x + base[0] // 2, y + base[1] // 2), 2)
@@ -583,7 +608,7 @@ class DesktopOverlay:
         where, next_pose, interval = self.motion.step(
             time.monotonic(), anchor, show and not held, work, bounds, window_rect, base, feet)
         viewport = None
-        if next_pose == "sitting":
+        if next_pose in REST_POSES:
             where, viewport = seat_viewport(where, base, bounds)
         self._set_interval(interval)
         with self._lock:
@@ -658,7 +683,7 @@ class DesktopOverlay:
                         self._scheduled = False
                         current_anchor = self.anchor
                     self._update()
-                    current = user.GetForegroundWindow() if current_anchor in ("window", "auto") else None
+                    current = user.GetForegroundWindow() if current_anchor in FOLLOW_FOCUS else None
                     if current != follow_window:
                         if follow_hook:
                             user.UnhookWinEvent(follow_hook)

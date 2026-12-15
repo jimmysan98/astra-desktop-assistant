@@ -14,13 +14,43 @@ sys.path.insert(0, str(ROOT.parent))
 from astra_assistant.app.assistant_services import AssistantServices
 from astra_assistant.app.avatar_library import AvatarLibrary, CHUNK_BYTES
 from astra_assistant.app.desktop_api import DesktopAPI
-from astra_assistant.app.overlay import DesktopMotion, dock_rect, seat_viewport, SEAT_RATIO
+from astra_assistant.app.overlay import (
+    DesktopMotion, LYING_ASPECT, LYING_RATIO, SEAT_RATIO, dock_rect, seat_viewport,
+)
 
 
 def api_at(root):
     api = DesktopAPI()
     api._runtime = SimpleNamespace(services=AssistantServices(root), pipeline=Mock())
     return api
+
+
+@pytest.mark.parametrize("anchor,seat", [("window_lie", "window"), ("taskbar_lie", "taskbar_sit")])
+@pytest.mark.parametrize("kind,model", [
+    ("3d", "astra-vrm"), ("2.5d", "astra-portrait"), ("2d", "astra-vector"),
+])
+def test_kujira_lying_restore_and_change_model(tmp_path, anchor, seat, kind, model):
+    api = api_at(tmp_path)
+    api.set_avatar("2.5d", "kujira")
+    assert api.set_avatar_anchor(anchor)["pose"] == "lying"
+    api.set_avatar_scale(85)
+    again = api_at(tmp_path)
+    assert again.get_avatar()["model"] == "kujira"
+    assert again._runtime.services.avatar_anchor == anchor
+    again.window_manager = Mock()
+    again.set_avatar(kind, model)
+    again.window_manager.set_avatar_anchor.assert_called_once_with(seat, feet=.97)
+    with pytest.raises(ValueError, match="Kujira"):
+        again.set_avatar_anchor(anchor)
+    restored = api_at(tmp_path)._runtime.services
+    assert (restored.avatar_anchor, restored.avatar_scale, restored.avatar_model) == (seat, 85, model)
+    # A missing/renamed asset in an old profile must not break the fallback viewer.
+    data = json.loads(restored.path.read_text(encoding="utf8"))
+    data.update(avatar_anchor=anchor, avatar_model="missing")
+    restored.path.write_text(json.dumps(data), encoding="utf8")
+    recovered = api_at(tmp_path)._runtime.services
+    assert recovered.avatar_model is None and recovered.avatar_anchor == seat
+    assert recovered.avatar_scale == 85
 
 
 @pytest.mark.parametrize("kind,model", [
@@ -146,6 +176,43 @@ def test_window_seat_follows_visible_edge_and_recovers_after_maximise():
         assert 0 <= dx <= 1-dw+1e-8 and 0 <= dy <= 1-dh+1e-8
         if seat == "window":
             assert target[0] < x + w / 2 <= min(target[2], work[2]) - 66
+
+
+@pytest.mark.parametrize("base", [(147, 210), (344, 471), (504, 720)])
+def test_lying_elbows_follow_visible_ledge_through_move_minimise_and_restore(base):
+    bounds = (-1366, -45, 0, 723)
+    work = (-1366, -45, 0, 675)
+    motion = DesktopMotion()
+    for t, target in enumerate([
+        (-1166, 169, -212, 655), (-1290, 70, -660, 435), None,
+        work, (-1660, 280, -1140, 602), (-336, 306, 211, 624),
+    ]):
+        box, pose, timer = motion.step(t, "window_lie", True, work, bounds, target, base, .97)
+        x, y, w, h = box
+        fallback = target is None or target == work
+        assert pose == "lying" and timer == 0 and motion.anchor == "window_lie"
+        assert motion.seat == ("taskbar_lie" if fallback else "window_lie")
+        edge = work[3] if fallback else target[1]
+        assert abs(y + round(h * LYING_RATIO) - edge) <= 1
+        assert abs(w - h * LYING_ASPECT) <= 2
+        assert bounds[0] <= x < x + w <= bounds[2] and bounds[1] <= y < edge < y + h <= bounds[3]
+        if not fallback:
+            assert max(work[0], target[0]) <= x and x + w <= min(work[2], target[2]) - 32
+        (hx, hy, hw, hh), (dx, dy, dw, dh) = seat_viewport(box, base, bounds)
+        assert (hw, hh) == base
+        assert (round(hx + hw*dx), round(hy + hh*dy), round(hw*dw), round(hh*dh)) == box
+
+
+@pytest.mark.parametrize("bar", [0, 2, 32, 40, 48, 72])
+def test_lying_taskbar_does_not_clip_shoes_or_skirt(bar):
+    bounds = (0, 0, 1024, 640)
+    work = (0, 0, 1024, 640 - bar)
+    (x, y, w, h), pose, timer = DesktopMotion().step(
+        0, "taskbar_lie", True, work, bounds, None, (420, 600), .97)
+    assert pose == "lying" and timer == 0
+    assert 0 <= x < x + w <= 1024 and 0 <= y < y + h <= 640
+    if bar >= 32:
+        assert abs(y + round(h * LYING_RATIO) - work[3]) <= 1
 
 
 def test_auto_explores_then_rests_on_visible_window():

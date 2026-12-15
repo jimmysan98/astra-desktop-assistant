@@ -41,21 +41,25 @@
     </div>
 
     <div id="reaction" role="status" hidden></div>
-    <div id="avatar-menu" role="group" aria-label="Действия персонажа" hidden>
-      <button data-action="chat" title="Открыть чат">Чат</button>
-      <button data-action="wave" title="Помахать рукой">Привет</button>
-      <button data-action="walk" title="Гулять по рабочему столу">Идти</button>
-      <button data-action="auto" title="Самостоятельное поведение">Авто</button>
-      <button data-action="window" title="Сесть на активное окно">Окно</button>
-      <button data-action="taskbar_sit" title="Сесть на панель задач">Сесть</button>
-      <button data-action="free" title="Остановиться">Стоп</button>
-      <button data-action="close" title="Закрыть меню">Закрыть</button>
-    </div>
     <!-- Loading Spinner Overlay -->
     <div id="loading-overlay">
       <div class="spinner"></div>
       <div class="loading-text">Загружаю персонажа…</div>
     </div>
+  </div>
+
+  <!-- The native host is taller than a docked character. Keep actions legible there. -->
+  <div id="avatar-menu" role="group" aria-label="Действия персонажа" hidden>
+    <button data-action="chat" title="Открыть чат">Чат</button>
+    <button data-action="wave" title="Помахать рукой">Привет</button>
+    <button data-action="walk" title="Гулять по рабочему столу">Идти</button>
+    <button data-action="auto" title="Самостоятельное поведение">Авто</button>
+    <button data-action="window" title="Сесть на активное окно">Сесть на окно</button>
+    <button data-action="taskbar_sit" title="Сесть на панель задач">Сесть на панель</button>
+    <button data-action="window_lie" title="Лечь на активное окно" data-kujira-only hidden>Лечь на окно</button>
+    <button data-action="taskbar_lie" title="Лечь на панель задач" data-kujira-only hidden>Лечь на панель</button>
+    <button data-action="free" title="Остановиться">Стоп</button>
+    <button data-action="close" title="Закрыть меню">Закрыть</button>
   </div>
 
   <!-- Main Avatar Bootstrap Module -->

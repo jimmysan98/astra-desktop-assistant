@@ -4,6 +4,7 @@ const WAVE_MS = 1600;
 const clamp = (value) => Math.max(-1, Math.min(1, value));
 const smoothstep = (value) => value * value * (3 - 2 * value);
 export const SEAT_RATIO = 0.64;
+export const LYING_RATIO = 0.72;
 
 // Supersample small figures where hair, eyelashes and fabric trim would
 // otherwise alias. Bound the extra work when the preview is enlarged.

@@ -54,8 +54,8 @@ def capture_test_window(args, profile):
     if not tree["complete"] or tree["window"]["title"] != TITLE:
         raise RuntimeError("Неполный снимок тестового окна.")
     label = "-empty" if args.empty else "-long" if args.long else "-time" if args.inspector else ""
-    if args.page == "model" and args.taskbar:
-        label = "-taskbar"
+    if args.page == "model":
+        label = ("-lying" if args.lying else "") + ("-taskbar" if args.taskbar else "")
     zoom = "-125" if args.zoom != 1 else ""
     filename = f"webview2-{args.page}{label}-{args.width}x{args.height}{zoom}.png"
     image = observe("screenshot", *target, filename)
@@ -83,7 +83,9 @@ class DemoBridge:
         return dict(pose="sitting", anchor="window", seat="window", scale=100)
 
     def set_avatar_anchor(self, anchor, feet):
-        return dict(anchor=anchor, pose="sitting" if anchor in ("window", "taskbar_sit") else "standing")
+        pose = "lying" if anchor in ("window_lie", "taskbar_lie") else (
+            "sitting" if anchor in ("window", "taskbar_sit") else "standing")
+        return dict(anchor=anchor, pose=pose, seat=anchor)
 
     def get_commands(self):
         return self._commands
@@ -139,7 +141,8 @@ def main():
     parser.add_argument("--page", choices=("flows", "workshop", "editor", "model"), default="flows")
     parser.add_argument("--long", action="store_true", help="Use a 16-command list")
     parser.add_argument("--inspector", action="store_true", help="Inspect a time range node")
-    parser.add_argument("--taskbar", action="store_true", help="Preview sitting on the simulated taskbar")
+    parser.add_argument("--taskbar", action="store_true", help="Use the simulated taskbar")
+    parser.add_argument("--lying", action="store_true", help="Preview the prone pose for Kujira")
     parser.add_argument("--zoom", type=float, default=1, choices=(1, 1.25))
     parser.add_argument("--empty", action="store_true")
     parser.add_argument("--timeout", type=int, default=900, help="Close this test window after N seconds")
@@ -197,15 +200,19 @@ def main():
                             time.sleep(.1)
                         else:
                             raise TimeoutError("Персонаж не загрузился")
-                        if args.taskbar:
-                            window.evaluate_js("""
+                        if args.taskbar or args.lying:
+                            support = "taskbar" if args.taskbar else "window"
+                            mode = support + ("_lie" if args.lying else "_sit")
+                            pose = "lying" if args.lying else "sitting"
+                            window.evaluate_js(f"""
                                 const mode = document.getElementById('avatar-anchor');
-                                mode.value = 'taskbar_sit';
-                                mode.dispatchEvent(new Event('change', {bubbles: true}));
+                                mode.value = '{mode}';
+                                mode.dispatchEvent(new Event('change', {{bubbles: true}}));
                                 true
                             """)
-                            if not window.evaluate_js("!!document.querySelector('.model-preview[data-seat=taskbar]')"):
-                                raise AssertionError("Не удалось сменить опору на панель задач")
+                            if not window.evaluate_js(
+                                    f"!!document.querySelector('.model-preview[data-seat={support}][data-pose={pose}]')"):
+                                raise AssertionError(f"Не удалось выбрать положение {mode}")
                     time.sleep(.55)
                     if args.zoom > 1:
                         for _ in range(35):

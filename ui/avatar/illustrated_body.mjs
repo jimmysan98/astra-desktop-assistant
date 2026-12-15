@@ -1,4 +1,4 @@
-import { TAU, WALK_HZ, footPath, validPose } from './locomotion.mjs';
+import { TAU, WALK_HZ, footPath, poseForModel } from './locomotion.mjs';
 import { SEAT_RATIO, renderScale } from './avatar_motion.mjs';
 import { shape, ramp, oval, drawHand } from './illustration.mjs';
 
@@ -175,7 +175,7 @@ export function dressPortrait(viewer) {
   viewer.dressed = true;
   viewer.resize = resize;
   viewer.setPose = name => {
-    const pose = validPose(name) ? name : 'standing';
+    const pose = poseForModel(name);
     if (viewer.pose === pose) return;
     viewer.pose = pose;
     resize();

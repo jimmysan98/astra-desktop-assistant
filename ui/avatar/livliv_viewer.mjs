@@ -3,14 +3,12 @@
 import { Portrait25DViewer } from './portrait25d_viewer.mjs';
 import { apronArt, drawFluke, drawStocking, skirtArt } from './kujira_costume.mjs';
 import { drawHand } from './illustration.mjs';
+import { hairClip, loadRestArt, renderKujiraRest } from './kujira_rest.mjs';
 import { footPath, TAU, validPose, WALK_HZ } from './locomotion.mjs';
-import { SEAT_RATIO } from './avatar_motion.mjs';
+import { SEAT_RATIO, LYING_RATIO } from './avatar_motion.mjs';
 
 const root = new URL('./assets/characters/p01/', import.meta.url);
 const clamp = x => Math.max(0, Math.min(1, x));
-// The bust texture has extended fill beneath the original sleeves. Keep the
-// free curls, so moving an arm never exposes the hidden straight extensions.
-const hairClip = new Path2D('M0 0 H1024 V1300 L916 1290 Q851 1122 848 942 L765 884 L729 806 H301 L265 884 L180 960 Q167 1114 111 1281 H0Z');
 // The original body is one texture. Keep the puff sleeves with the bodice,
 // overlapping the two lower sleeves so the elbow stays closed when bent.
 const bodyClip = new Path2D('M382 375 L625 375 L634 556 L820 556 L821 770 L903 877 Q885 950 803 969 L707 950 L703 978 L678 1071 L682 1127 L389 1127 L389 1073 L368 991 L346 960 L228 968 Q162 930 143 879 L225 771 L212 565 L407 552Z');
@@ -36,12 +34,13 @@ export class LivLivViewer extends Portrait25DViewer {
         if (path && /^textures\/[a-zA-Z0-9_-]+\.webp$/.test(path)) textures.add(path);
       }
     }
-    const decoded = await Promise.all([...textures].map(async path => {
+    const [atlas, decoded] = await Promise.all([loadRestArt(), Promise.all([...textures].map(async path => {
       const texture = new Image();
       texture.src = new URL(path, root).href;
       await texture.decode();
       return [path, texture];
-    }));
+    }))]);
+    this.restArt = atlas;
     this.textures = new Map(decoded);
     this.skirt = skirtArt();
     this.apron = apronArt();
@@ -54,11 +53,23 @@ export class LivLivViewer extends Portrait25DViewer {
   }
 
   setPose(pose) {
+    if (pose !== this.pose) this.headBounds = null;
     this.pose = validPose(pose) ? pose : 'standing';
-    this.feetRatio = this.pose === 'sitting' ? SEAT_RATIO : .97;
+    this.feetRatio = this.pose === 'lying' ? LYING_RATIO : this.pose === 'sitting' ? SEAT_RATIO : .97;
+  }
+
+  resize() {
+    super.resize();
+    if (this.pose === 'lying') this.feetRatio = LYING_RATIO;
   }
 
   poke() { this.bounce = .58; }
+
+  hitHead(x, y) {
+    const b = this.headBounds;
+    if (!b) return undefined;
+    return ((x - b.x) / b.rx) ** 2 + ((y - b.y) / b.ry) ** 2 <= 1;
+  }
 
   part(name, dx = 0, dy = 0, path) {
     const l = this.layers.get(name);
@@ -112,7 +123,7 @@ export class LivLivViewer extends Portrait25DViewer {
     ctx.restore();
   }
 
-  arms(t, swing, seated, cues) {
+  arms(swing, cues) {
     const ctx = this.ctx;
     const u = clamp((performance.now() - (cues?.waveStartedAt ?? -Infinity)) / 1600);
     const wave = Math.sin(Math.min(1, 5 * u, 5 * (1-u)) * Math.PI / 2);
@@ -120,7 +131,7 @@ export class LivLivViewer extends Portrait25DViewer {
       const side = i ? 1 : -1;
       const elbow = i ? 766 : 285;
       const handX = i ? 945 : 95;
-      const rest = side * ((seated ? .733 : 0) + swing * .09);
+      const rest = side * swing * .09;
       const angle = i ? rest : rest * (1 - wave) + wave * (1.92 + .16 * Math.sin(u * 24));
       ctx.save();
       ctx.fillStyle = '#232544';
@@ -143,7 +154,7 @@ export class LivLivViewer extends Portrait25DViewer {
     if (!ctx || !this.textures) return;
     dt = Math.min(.1, dt);
     const t = this.elapsed += dt;
-    const walking = this.pose === 'walking', seated = this.pose === 'sitting';
+    const walking = this.pose === 'walking';
     const phase = t * WALK_HZ, beat = TAU * phase;
     this.facing += ((walking ? this.direction : 0) - this.facing) * (1 - Math.exp(-9 * dt));
     this.gazeX += ((this.targetX * .78 + this.facing * .22) - this.gazeX) * (1 - Math.exp(-12 * dt));
@@ -152,33 +163,31 @@ export class LivLivViewer extends Portrait25DViewer {
     const breath = Math.sin(t*1.71), swing = walking ? Math.sin(beat) : 0;
     const bob = (walking ? 6 * Math.cos(beat*2) : 0) - 10 * Math.sin(this.bounce * Math.PI / .58);
     const w = this.logicalWidth, h = this.logicalHeight, dpr = this.pixelRatio;
-    const scale = Math.min(h * .935 / (seated ? 891 : 1000), w / 665);
-    const bottom = seated ? h * SEAT_RATIO - 548 * scale : h * .97 - 1000 * scale;
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.translate(w / 2 - 48 * scale, bottom); ctx.scale(scale,scale);
     ctx.lineJoin = ctx.lineCap = 'round';
-    drawFluke(ctx,t,swing,seated);
+    if (this.pose === 'sitting' || this.pose === 'lying') return renderKujiraRest(this,t,cues);
+    const scale = Math.min(h * .935 / 1000, w / 665);
+    ctx.translate(w / 2 - 48 * scale, h * .97 - 1000 * scale); ctx.scale(scale,scale);
+    drawFluke(ctx,t,swing,false);
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1, stride = footPath(phase + i * .5);
       const reach = this.facing * stride.reach;
-      const x = side * (walking ? 23 : seated ? 26 : 34);
-      drawStocking(ctx,x, seated ? 584 : 720, x + (seated ? side * 13 + 15 * Math.sin(t * 2.25 + side) + 19 : reach * 93),
-        seated ? 803 + side * 6 + 8 * Math.cos(t * 2 + side) : 955 - (walking ? stride.lift * 64 : 0),
+      const x = side * (walking ? 23 : 34);
+      drawStocking(ctx,x,720,x + reach * 93,955 - (walking ? stride.lift * 64 : 0),
         walking ? this.direction : side, walking ? -this.facing * stride.toe * .33 : 0, i === 0);
     }
     ctx.save();
     ctx.translate(swing * 6, bob);
     ctx.save();
     ctx.translate(0,389); ctx.rotate(-swing * .029);
-    ctx.scale(seated ? 1.1 : 1,seated ? .64 : 1);
     ctx.drawImage(this.skirt,-242,-18,484,520);
     ctx.drawImage(this.apron,-125,-10,250,316);
     ctx.restore();
     // Anchor the waist, then animate the torso, hair and facial planes in
     // their original 1024×1536 model space. The legs stay on the floor.
-    ctx.translate(0,390); ctx.rotate(seated ? .093 + .012 * breath : -swing * .012);
+    ctx.translate(0,390); ctx.rotate(-swing * .012);
     ctx.scale(.39, .357 + breath * .0016);
     ctx.translate(-526,-1080);
     ctx.save();
@@ -189,7 +198,7 @@ export class LivLivViewer extends Portrait25DViewer {
     ctx.save(); ctx.clip(bodyClip); this.part('body'); ctx.restore();
     this.part('neck_shadow');
     this.part('inner_hair');
-    this.arms(t,swing,seated,cues);
+    this.arms(swing,cues);
     this.head(t,breath,swing);
     this.part('side_hair',5*Math.sin(t*2.1) + swing*4,breath*2);
     ctx.restore();
@@ -197,7 +206,7 @@ export class LivLivViewer extends Portrait25DViewer {
 
   dispose() {
     this.textures?.clear();
-    this.skirt = this.apron = this.iris = this.irisCtx = null;
+    this.restArt = this.skirt = this.apron = this.iris = this.irisCtx = null;
     super.dispose();
   }
 }
