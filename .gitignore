@@ -1,5 +1,4 @@
 
-/ui/avatar/assets/models/White_Haired_Girl.vrm
 /.venv/
 /.env
 /.env.*
@@ -42,4 +41,4 @@ secrets*.json
 *.pcm
 *.mp3
 *.vrm
-!/ui/avatar/assets/models/astra_avatar.vrm
+!/ui/avatar/assets/models/White_Haired_Girl.vrm

@@ -71,7 +71,7 @@ astra_assistant/
 │   │   ├── lipsync.js              # Web Audio API FFT analyzer & blend shape mapper
 │   │   ├── style.css               # Overlay styling
 │   │   └── assets/models/
-│   │       └── White_Haired_Girl.vrm  # Optional personal model, kept locally. Kujira works without it.
+│   │       └── White_Haired_Girl.vrm  # Personal model included in the private repository
 │   ├── dashboard/                  # Dashboard control center
 │   │   ├── dashboard.html          # Neumorphic widget dashboard
 │   │   ├── dashboard.js            # Widget state, real-time telemetry, chat
