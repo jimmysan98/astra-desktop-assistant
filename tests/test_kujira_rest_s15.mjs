@@ -84,6 +84,13 @@ test('Kujira · moving feet, stable contact, head hit area and rest menu',option
   assert.equal(await evaluate('avatar.getViewer().pose'),'sitting');
   await assertMotion();
   await shot('kujira-perch');
+  for (const x of [505,555,505,555,505,555,505,555]) {
+    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x,y:109});
+  }
+  assert.ok(await evaluate("avatar.getViewer().hug>0 && document.getElementById('reaction').textContent==='Спасибо!'"));
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:52,y:63});
+  await wait(1710);
+  await shot('kujira-whale');
   await evaluate(`(() => {
     const element=document.querySelector('#app-container');
     element.style.cssText='width:680px;height:412px;margin-left:56px;top:123px';
@@ -91,6 +98,7 @@ test('Kujira · moving feet, stable contact, head hit area and rest menu',option
     avatar.getViewer().resize();
   })()`);
   await wait(200);
+  assert.equal(await evaluate('avatar.getViewer().hug'),0);
   await assertMotion();
   await shot('kujira-lying');
   assert.equal(await evaluate('avatar.getViewer().pose'),'lying');
@@ -107,6 +115,14 @@ test('Kujira · moving feet, stable contact, head hit area and rest menu',option
   assert.equal(await evaluate("document.getElementById('reaction').textContent"),'Привет!');
   await wait(460);
   await shot('kujira-lying-wave');
+  await evaluate(`avatarController.applyOverlayState({pose:"sitting",anchor:"taskbar_sit",viewport:[.35,.7,.3,.3]});
+    document.getElementById('app-container').style.marginLeft='0';
+    avatar.getViewer().render(0);
+    true`);
+  assert.ok(await evaluate(`(() => {
+    const v=avatar.getViewer(), b=v.headBounds;
+    return v.hitHead(b.x,b.y) && !v.hitHead(.95,.88) && v.feetRatio === .64;
+  })()`));
   await evaluate("document.getElementById('scene').remove();document.getElementById('app-container').removeAttribute('style')");
   await setViewport(147,210,1.25);
   for (const anchor of ['taskbar_lie','window_lie','taskbar_sit']) {

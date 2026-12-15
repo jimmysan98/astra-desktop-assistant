@@ -4,7 +4,7 @@ export function bindInteractions(controller) {
   const surface = controller.canvas.parentElement;
   const menu = document.getElementById('avatar-menu');
   const bubble = document.getElementById('reaction');
-  let pressed, lastTap = 0, recentPet = 0, distance = 0, previous;
+  let pressed, lastTap = 0, recentPet = -Infinity, distance = 0, previous;
   let hideTimer, closeTimer, queued = false, moving = false;
   const api = (name, ...args) => Promise.resolve(controller.api?.[name]?.(...args));
 
@@ -16,14 +16,14 @@ export function bindInteractions(controller) {
     return controller.viewer?.hitHead?.(x, y) ?? (y < fallback);
   }
 
-  function react(text, emotion = 'happy', gesture = 'none') {
+  function react(text, emotion = 'happy', gesture = 'none', interaction = 'tap') {
     bubble.textContent = text;
     bubble.hidden = false;
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => { bubble.hidden = true; }, 1650);
     controller.cues?.receive({ emotion, gesture });
     controller.boostRendering(2700);
-    controller.viewer?.poke?.();
+    controller.viewer?.poke?.(interaction);
   }
 
   function closeMenu(refresh = true) {
@@ -118,11 +118,14 @@ export function bindInteractions(controller) {
         return;
       }
       const now = performance.now();
-      if (previous && now - previous.time < 160) {
+      // Software composition can coalesce several pointer moves per frame.
+      if (previous && now - previous.time < 320) {
         distance += Math.min(30, Math.hypot(e.screenX - previous.x, e.screenY - previous.y));
-        if (distance > 115 && now - recentPet > 2100) {
+        const radius = controller.viewer?.headBounds?.rx;
+        const strokes = radius ? Math.min(115, Math.max(36, radius * surface.clientWidth * 2.4)) : 115;
+        if (distance > strokes && now - recentPet > 2100) {
           recentPet = now;
-          react('Спасибо!', 'happy');
+          react('Спасибо!', 'happy', 'none', 'pet');
           distance = 0;
         }
       } else distance = 0;

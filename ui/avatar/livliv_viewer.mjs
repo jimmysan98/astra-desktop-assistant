@@ -48,12 +48,16 @@ export class LivLivViewer extends Portrait25DViewer {
     this.iris.width = 150; this.iris.height = 110;
     this.irisCtx = this.iris.getContext('2d');
     this.bounce = 0;
+    this.hug = 0;
     this.facing = 0;
     return this.vrm;
   }
 
   setPose(pose) {
-    if (pose !== this.pose) this.headBounds = null;
+    if (pose !== this.pose) {
+      this.headBounds = null;
+      this.hug = 0;
+    }
     this.pose = validPose(pose) ? pose : 'standing';
     this.feetRatio = this.pose === 'lying' ? LYING_RATIO : this.pose === 'sitting' ? SEAT_RATIO : .97;
   }
@@ -63,7 +67,12 @@ export class LivLivViewer extends Portrait25DViewer {
     if (this.pose === 'lying') this.feetRatio = LYING_RATIO;
   }
 
-  poke() { this.bounce = .58; }
+  poke(interaction) {
+    this.bounce = .58;
+    if (this.pose === 'sitting' && interaction === 'pet') {
+      this.hug = this.hug > 0 ? Math.max(this.hug, 3.5) : 4;
+    }
+  }
 
   hitHead(x, y) {
     const b = this.headBounds;
@@ -106,7 +115,8 @@ export class LivLivViewer extends Portrait25DViewer {
     this.part('face');
     const mouth = clamp((w.aa || 0) + (w.ou || 0) + (w.oh || 0) + (w.ih || 0) + (w.ee || 0));
     const blink = w.blink ?? clamp(1 - Math.abs(t % 4.2 - 3.77) * 10);
-    const emotion = ['happy','sad','angry','surprised'].find(k => w[k] > .28);
+    const emotion = ['happy','sad','angry','surprised'].find(k => w[k] > .28) ||
+      (this.pose === 'sitting' && this.hug > .55 && this.hug < 3.65 ? 'happy' : null);
     if (emotion) {
       const name = emotion === 'happy' ? 'expr_smile' : 'expr_' + emotion;
       const tex = this.layers.get(name);
@@ -160,6 +170,7 @@ export class LivLivViewer extends Portrait25DViewer {
     this.gazeX += ((this.targetX * .78 + this.facing * .22) - this.gazeX) * (1 - Math.exp(-12 * dt));
     this.gazeY += (this.targetY - this.gazeY) * (1 - Math.exp(-12 * dt));
     this.bounce = Math.max(0,this.bounce - dt);
+    this.hug = Math.max(0,this.hug - dt);
     const breath = Math.sin(t*1.71), swing = walking ? Math.sin(beat) : 0;
     const bob = (walking ? 6 * Math.cos(beat*2) : 0) - 10 * Math.sin(this.bounce * Math.PI / .58);
     const w = this.logicalWidth, h = this.logicalHeight, dpr = this.pixelRatio;

@@ -15,6 +15,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   const scene = canvas.closest?.('.model-preview');
   const models = connected ? document.getElementById('avatar-model') : null;
   const credit = connected ? document.getElementById('avatar-credit') : null;
+  const petHint = connected ? document.getElementById('kujira-pet-hint') : null;
   const scale = connected ? document.getElementById('avatar-scale') : null;
   const scaleValue = connected ? document.getElementById('avatar-scale-value') : null;
   const library = await api?.get_avatar_library?.() || [WHITE, KUJIRA];
@@ -138,6 +139,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     }
     showSeat({ ...state, ...next, pose: viewer.pose, anchor: anchorSelect?.value });
     if (credit) credit.hidden = !kujira;
+    if (petHint) petHint.hidden = !kujira;
     cues = new AvatarCues(viewer.vrm);
     status.textContent = formatStatus(next, viewer);
     for (const button of cueButtons) button.disabled = false;

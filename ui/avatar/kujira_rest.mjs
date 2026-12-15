@@ -197,16 +197,52 @@ function greeting(t,cues) {
   return {lift, sweep:Math.sin(24*u)*lift};
 }
 
-function seatArms(ctx,t,cues,bob) {
+function whalePlush(ctx,t,hug,bob) {
+  const lift = 64 * hug;
+  transformed(ctx,21,238-lift+bob,-.14+.036*Math.sin(2*t),() => {
+    // The toy travels up from the lap between the two arms.
+    ctx.scale(.73+.27*hug,.73+.24*hug);
+    ctx.globalAlpha *= Math.min(1,hug*1.8);
+    const plush=ramp(ctx,-60,58,['#2a326a','#465392','#6680cf','#4956a3']);
+    shape(ctx,'M-30 17 Q-59 15 -67 -8 Q-86 -9 -84 -28 Q-71 -31 -63 -21 Q-55 -34 -45 -33 Q-39 -17 -56 -9 Q-46 2 -29 -1Z',
+      plush,ink,1.7);
+    shape(ctx,'M-43 11 C-35 -17 -16 -43 17 -42 C52 -41 69 -4 55 17 C42 41 6 41 -23 29 Q-53 21 -57 -4 Q-52 7 -43 11Z',
+      plush,ink,1.8);
+    shape(ctx,'M-34 8 Q-10 -32 8 -36 Q22 -42 40 -30 C5 -40 1 -10 -34 8Z','#adc0fa45',null);
+    shape(ctx,'M-26 19 C-8 4 32 13 55 -2 C67 20 37 39 12 36 Q-15 35 -26 19Z',
+      ramp(ctx,-25,52,['#a0a4ce','#e3e1fa','#fffbff','#c8c9ea']),'#393665',1.1);
+    shape(ctx,'M21 12 Q36 21 46 8',null,'#4b4275',1.65);
+    oval(ctx,13,-5,4.2,5.7,'#13183b');
+    oval(ctx,14,-7,1.6,2,'white');
+    oval(ctx,8,4,5.3,2,'#ff9bab9e');
+    oval(ctx,31,-32,5,1.8,'#becbff94',.34);
+    oval(ctx,40,-27,2.5,1.4,'#bbc9ff91',.53);
+    shape(ctx,'M-16 5 Q-31 3 -38 19 Q-23 30 -6 12',
+      ramp(ctx,-38,-9,['#303f7d','#5268ac','#586bb2']),'#252858',1.35);
+    ctx.setLineDash([2,2]);
+    shape(ctx,'M-24 22 Q-4 38 32 31 M-34 19 Q-30 9 -20 8',null,'#8883ae',.8);
+  });
+  transformed(ctx,77,101-5*Math.sin(t*2),.16,() => {
+    ctx.scale(hug,hug);
+    shape(ctx,'M0 11 C-24 -4 -8 -18 0 -7 C9 -18 23 -4 0 11Z','#ef758e','#fff1ea',2);
+  });
+}
+
+function seatArms(viewer,t,cues,bob) {
+  const ctx=viewer.ctx;
   const {lift,sweep}=greeting(t,cues);
+  const blend=Math.min(1,(4-viewer.hug)/.5,viewer.hug/.6);
+  const hug=blend*blend*(3-2*blend)*(1-lift);
   const near=[-61,197+bob], far=[32,190+bob];
   // Overlapping palms lie along the slope of the apron, with both thumbs
   // toward the viewer. During a greeting the hand pivots about the elbow.
-  sleeve(ctx,far,[35,236],.85);
-  lapHand(ctx,37,235,.12,true);
+  const farWrist=[35+31*hug,236-35*hug];
+  sleeve(ctx,far,farWrist,.85);
+  if(hug>.001) whalePlush(ctx,t,hug,bob);
+  lapHand(ctx,farWrist[0]+2,farWrist[1]-1,.12-1.58*hug,true);
   const a=.95*lift;
   near[0]-=16*a;
-  const dx=77, dy=45;
+  const dx=77+9*hug, dy=45-50*hug;
   const turn=lift*(-2.74+.12*sweep);
   const wrist=[near[0]+dx*Math.cos(turn)-dy*Math.sin(turn),near[1]+dx*Math.sin(turn)+dy*Math.cos(turn)];
   sleeve(ctx,near,wrist,.92);
@@ -215,7 +251,7 @@ function seatArms(ctx,t,cues,bob) {
       ctx.scale(.74,.84);
       drawHand(ctx,0,0,-1,0);
     });
-  } else lapHand(ctx,...wrist,-.06,false);
+  } else lapHand(ctx,...wrist,-.06-.5*hug,false);
 }
 
 function hair(viewer,t,clip,dx=0) {
@@ -248,7 +284,7 @@ function seat(viewer,t,breath,bounce,cues) {
   viewer.part('side_hair',5*Math.sin(t*2.1),breath*3);
   ctx.restore();
   seatDress(ctx,viewer.restArt,t);
-  seatArms(ctx,t,cues,bob);
+  seatArms(viewer,t,cues,bob);
 }
 
 function lyingArms(viewer,t,cues,chinY) {
@@ -333,6 +369,8 @@ function lying(viewer,t,breath,bounce,cues) {
     ctx.beginPath();ctx.rect(248,560,447,542);ctx.clip();
     viewer.part('body');
   });
+  shape(ctx,'M222 139 Q220 145 225 147 Q221 151 223 154 Q219 158 220 162 Q216 166 218 171 Q214 177 216 184 L207 193 Q208 170 222 139Z',
+    ramp(ctx,209,224,['#aea5ca','#fff9ff','#d1c7df']),'#5f507a',.9);
   // Far sleeve rests behind the head. The near shoulder carries a puff of
   // fabric that leads into the supported forearm.
   shape(ctx,'M67 136 Q43 163 72 199 Q86 218 112 207 L131 137Z',
