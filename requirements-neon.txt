@@ -1,0 +1,7 @@
+# Astra Desktop Assistant — Neon 4 (Middle) Module Dependencies
+# Used by app/providers/elevenlabs_ws.py, app/mcp_manager.py, and tests/test_neon*.py
+
+websockets>=15,<18
+mcp>=2.3,<3
+jsonschema>=4.23,<5
+pytest>=8,<10

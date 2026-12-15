@@ -1,0 +1,27 @@
+# Astra Desktop Assistant — Runtime Dependencies
+# Specification: ORIGINAL_REQUEST.md, PROJECT.md (Milestone 6)
+
+# UI Orchestration & Webview (Edge Chromium / WebView2 dual-window shell)
+pywebview>=6.2.1
+
+# Speech Synthesis Pipeline (Tier 2 neural voice fallback)
+edge-tts>=7.3.1
+
+# Speech Synthesis Pipeline (Tier 3 offline Windows SAPI fallback)
+pyttsx3>=2.99
+
+# System Telemetry & Process Monitoring
+psutil>=7.2.2
+
+# HTTP client for Voice Studio / Fish Audio Cloud API
+requests>=2.31.0
+
+# Windows Win32 API extensions for window management, tray, and input hooks
+pywin32>=312
+
+# C Foreign Function Interface for low-level astra_core binding
+cffi>=2.1.1
+
+# Jarvis Offline Speech Recognition (Vosk) & Microphone Streaming
+vosk>=0.3.45
+sounddevice>=0.5.6

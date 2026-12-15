@@ -1,0 +1,571 @@
+"""Windows desktop overlay. All global actions are posted to a private message queue."""
+from __future__ import annotations
+
+import ctypes as ct
+from ctypes import wintypes as wt
+import json
+import logging
+import sys
+import threading
+import time
+from typing import Optional, Tuple
+
+log = logging.getLogger("astra.overlay")
+ANCHORS = ("free", "taskbar", "window", "taskbar_sit", "walk", "auto")
+POSES = ("standing", "sitting", "walking")
+COLOR_KEY = (1, 2, 3)
+HOTKEY_ID = 0x4153
+WM_REFRESH, WM_STOP, WM_HOTKEY = 0x8121, 0x8122, 0x0312
+WM_TIMER = 0x0113
+ALT_Z, ALT_SHIFT_Z = 0x4001, 0x4005
+FOREGROUND, MOVESIZEEND, LOCATION = 3, 11, 0x800B
+SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOMOVE, SWP_ASYNCWINDOWPOS = 16, 1, 2, 0x4000
+MIN_WINDOW_HEADROOM = 148
+WINDOWS = sys.platform == "win32"
+
+Rect = Tuple[int, int, int, int]
+SEAT_RATIO = 0.64
+WALK_HEIGHTS_PER_SECOND = 0.38
+
+
+def initial_pose(anchor: str) -> str:
+    if anchor in ("walk", "auto"):
+        return "walking"
+    return "sitting" if anchor in ("window", "taskbar_sit") else "standing"
+
+
+def _valid_window_rect(work: Rect, target: Optional[Rect]) -> bool:
+    if not target or len(target) != 4:
+        return False
+    x0, y0, x1, y1 = work
+    tx0, ty0, tx1, ty1 = target
+    if tx1 <= tx0 or ty1 <= ty0:
+        return False
+    if ty0 > y1 or tx1 <= x0 or tx0 >= x1:
+        return False
+    return True
+
+
+def dock_pose(work: Rect, target: Optional[Rect], anchor: str) -> str:
+    """Return 'sitting' when docking on top of an active window with headroom, else 'standing'."""
+    if anchor != "window":
+        return initial_pose(anchor)
+    if _valid_window_rect(work, target) and (target[1] - work[1]) >= MIN_WINDOW_HEADROOM:
+        return "sitting"
+    return "standing"
+
+
+def is_fullscreen_rect(window_rect: Optional[Rect], monitor_bounds: Rect) -> bool:
+    """Return True when a foreground window completely covers the monitor bounds."""
+    if not window_rect or len(window_rect) != 4:
+        return False
+    return (
+        window_rect[0] <= monitor_bounds[0]
+        and window_rect[1] <= monitor_bounds[1]
+        and window_rect[2] >= monitor_bounds[2]
+        and window_rect[3] >= monitor_bounds[3]
+    )
+
+
+def dock_rect(work: Rect, target: Optional[Rect], base: Tuple[int, int], anchor: str, feet: float,
+              seated: float = SEAT_RATIO, *, bounds: Optional[Rect] = None) -> Rect:
+    """Physical pixels. Leave a margin and never clip the face at the top of a monitor."""
+    x0, y0, x1, y1 = work
+    work_w = max(1, x1 - x0)
+    work_h = max(1, y1 - y0)
+    fit = min(1.0, work_w / max(1, base[0]), work_h / max(1, base[1]))
+    width, height = (max(1, round(d * fit)) for d in base)
+    right = x1 - 16
+    if dock_pose(work, target, anchor) == "sitting":
+        edge = y1 if anchor == "taskbar_sit" else target[1]
+        bottom = bounds[3] if bounds else y1
+        if bottom - edge < 32:
+            # Vertical or auto-hidden taskbar. Keep the entire figure visible.
+            edge = bottom - round(height * (1.0 - seated))
+        scale = min(1.0, (edge - y0) / max(1, seated * height),
+                    (bottom - edge) / max(1, (1.0 - seated) * height))
+        width = max(1, round(width * scale))
+        height = max(1, round(height * scale))
+        if anchor == "window":
+            right = max(target[0] + width // 2, target[2] - 8)
+        top = min(bottom - height, edge - round(height * seated))
+    else:
+        top = y1 - round(height * min(1.0, max(0.4, float(feet))))
+    left = max(x0, min(right - width, x1 - width))
+    return left, max(y0, top), width, height
+
+
+class DesktopMotion:
+    """Physical movement on one monitor. Time stops while the overlay is hidden."""
+
+    def __init__(self):
+        self.progress = 0.88
+        self.direction = -1
+        self.elapsed = 0.0
+        self.last = None
+        self.anchor = None
+
+    def step(self, now, anchor, visible, work, bounds, target, base, feet):
+        if anchor != self.anchor:
+            self.anchor, self.last, self.elapsed = anchor, None, 0.0
+        dt = max(0, min(0.5, now - self.last)) if visible and self.last is not None else 0
+        self.last = now if visible else None
+        self.elapsed += dt
+        mode = anchor
+        if mode == "auto":
+            # Pause at a suitable window or at the taskbar between walks.
+            if self.elapsed % 21 < 13:
+                mode = "walk"
+            else:
+                mode = "window" if dock_pose(work, target, "window") == "sitting" else "taskbar_sit"
+        pose = dock_pose(work, target, mode)
+        left, top, width, height = dock_rect(work, target, base, mode, feet, bounds=bounds)
+        if mode == "walk":
+            margin = min(12, max(0, (work[2] - work[0] - width) // 2))
+            span = work[2] - work[0] - width - 2 * margin
+            if span > 0:
+                delta = min(dt, 0.1) * height * WALK_HEIGHTS_PER_SECOND / span
+                phase = self.progress if self.direction == 1 else 2 - self.progress
+                phase = (phase + delta) % 2
+                self.progress = 1 - abs(1 - phase)
+                self.direction = 1 if phase < 1 else -1
+                left = work[0] + margin + round(span * self.progress)
+            else:
+                pose = "standing"
+        elif mode == "taskbar_sit":
+            # Preserve the previous screen position when the character rests.
+            left = work[0] + round(self.progress * (work[2] - work[0] - width))
+        interval = 33 if pose == "walking" else 250 if anchor == "auto" else 0
+        return (left, top, width, height), pose, interval if visible else 0
+
+
+class MonitorInfo(ct.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("monitor", wt.RECT), ("work", wt.RECT), ("flags", wt.DWORD)]
+
+
+def _rect(r) -> Rect:
+    return r.left, r.top, r.right, r.bottom
+
+
+HWND_TOPMOST = wt.HWND(-1) if WINDOWS else None
+
+
+def _configure_win32_apis(user_dll, kernel_dll) -> None:
+    """Bind explicit 64-bit-safe ctypes argtypes/restype on user32 and kernel32."""
+    wparam_t = ct.c_size_t
+    lparam_t = ct.c_ssize_t
+    lresult_t = ct.c_ssize_t
+
+    user_dll.GetForegroundWindow.argtypes = ()
+    user_dll.GetForegroundWindow.restype = wt.HWND
+    user_dll.GetCursorPos.argtypes = (ct.POINTER(wt.POINT),)
+    user_dll.GetCursorPos.restype = wt.BOOL
+    user_dll.MonitorFromPoint.argtypes = (wt.POINT, wt.DWORD)
+    user_dll.MonitorFromPoint.restype = wt.HANDLE
+
+    user_dll.MonitorFromWindow.argtypes = (wt.HWND, wt.DWORD)
+    user_dll.MonitorFromWindow.restype = wt.HANDLE
+
+    user_dll.GetMonitorInfoW.argtypes = (wt.HANDLE, ct.POINTER(MonitorInfo))
+    user_dll.GetMonitorInfoW.restype = wt.BOOL
+
+    user_dll.GetWindowRect.argtypes = (wt.HWND, ct.POINTER(wt.RECT))
+    user_dll.GetWindowRect.restype = wt.BOOL
+
+    user_dll.GetWindowThreadProcessId.argtypes = (wt.HWND, ct.POINTER(wt.DWORD))
+    user_dll.GetWindowThreadProcessId.restype = wt.DWORD
+
+    user_dll.SetWindowPos.argtypes = (wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT)
+    user_dll.SetWindowPos.restype = wt.BOOL
+
+    user_dll.GetClassNameW.argtypes = (wt.HWND, wt.LPWSTR, ct.c_int)
+    user_dll.GetClassNameW.restype = ct.c_int
+
+    user_dll.ShowWindowAsync.argtypes = (wt.HWND, ct.c_int)
+    user_dll.ShowWindowAsync.restype = wt.BOOL
+
+    user_dll.IsIconic.argtypes = (wt.HWND,)
+    user_dll.IsIconic.restype = wt.BOOL
+
+    user_dll.SetWinEventHook.argtypes = (wt.DWORD, wt.DWORD, wt.HANDLE, _WinEvent, wt.DWORD, wt.DWORD, wt.DWORD)
+    user_dll.SetWinEventHook.restype = wt.HANDLE
+
+    user_dll.UnhookWinEvent.argtypes = (wt.HANDLE,)
+    user_dll.UnhookWinEvent.restype = wt.BOOL
+
+    user_dll.RegisterHotKey.argtypes = (wt.HWND, ct.c_int, wt.UINT, wt.UINT)
+    user_dll.RegisterHotKey.restype = wt.BOOL
+
+    user_dll.UnregisterHotKey.argtypes = (wt.HWND, ct.c_int)
+    user_dll.UnregisterHotKey.restype = wt.BOOL
+
+    user_dll.PostThreadMessageW.argtypes = (wt.DWORD, wt.UINT, wparam_t, lparam_t)
+    user_dll.PostThreadMessageW.restype = wt.BOOL
+
+    user_dll.PeekMessageW.argtypes = (ct.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT)
+    user_dll.PeekMessageW.restype = wt.BOOL
+
+    user_dll.GetMessageW.argtypes = (ct.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT)
+    user_dll.GetMessageW.restype = ct.c_int
+
+    user_dll.SetTimer.argtypes = (wt.HWND, wparam_t, wt.UINT, ct.c_void_p)
+    user_dll.SetTimer.restype = wparam_t
+    user_dll.KillTimer.argtypes = (wt.HWND, wparam_t)
+    user_dll.KillTimer.restype = wt.BOOL
+
+    user_dll.TranslateMessage.argtypes = (ct.POINTER(wt.MSG),)
+    user_dll.TranslateMessage.restype = wt.BOOL
+
+    user_dll.DispatchMessageW.argtypes = (ct.POINTER(wt.MSG),)
+    user_dll.DispatchMessageW.restype = lresult_t
+
+    kernel_dll.GetCurrentThreadId.argtypes = ()
+    kernel_dll.GetCurrentThreadId.restype = wt.DWORD
+
+
+if WINDOWS:
+    user = ct.WinDLL("user32", use_last_error=True)
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    dwm = ct.WinDLL("dwmapi")
+    dwm.DwmGetWindowAttribute.argtypes = (wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD)
+    dwm.DwmGetWindowAttribute.restype = ct.c_long
+    _WinEvent = ct.WINFUNCTYPE(None, wt.HANDLE, wt.DWORD, wt.HWND, wt.LONG, wt.LONG, wt.DWORD, wt.DWORD)
+    _configure_win32_apis(user, kernel)
+else:
+    user = None
+    kernel = None
+    _WinEvent = None
+
+
+def prepare_form(window):
+    """Called on the WinForms UI thread before the first Show, not from JS."""
+    if not WINDOWS:
+        return
+    form = getattr(window, "native", None)
+    if form is None:
+        return
+    from System.Drawing import Color, Size
+    key = Color.FromArgb(*COLOR_KEY)
+    try:
+        from System.Windows.Forms import FormBorderStyle
+        border_none = getattr(FormBorderStyle, "None", None)
+        if border_none is not None:
+            form.FormBorderStyle = border_none
+    except Exception:
+        pass
+    form.ShowInTaskbar = False
+    form.TopMost = True
+    form.MinimumSize = Size(48, 64)
+    form.BackColor = key
+    form.TransparencyKey = key
+    webview_ctrl = getattr(getattr(form, "browser", None), "webview", None)
+    if webview_ctrl is None:
+        webview_ctrl = getattr(form, "webview", None)
+    if webview_ctrl is not None:
+        webview_ctrl.DefaultBackgroundColor = key
+        webview_ctrl.BackColor = key
+    # Transparent WebGL, SVG and other page content is composited on the same
+    # key as the native parent. Win32 passes hit tests through those pixels.
+
+
+class DesktopOverlay:
+    def __init__(self, manager):
+        self.manager = manager
+        self.hwnd = None
+        self.tid = None
+        self.thread = None
+        self.hotkey = ""
+        self.anchor = "free"
+        self.pose = "standing"
+        self.feet = 0.97
+        self.scale = 100
+        self.motion = DesktopMotion()
+        self._timer = self._interval = 0
+        self._free_origin = None
+        self._held = False
+        self._desired = True
+        self._shown = True
+        self._full = False
+        self._scheduled = False
+        self._lock = threading.Lock()
+        self._stopping = threading.Event()
+        self._ready = threading.Event()
+        self._base = (420, 600)
+        self._applied = None
+        self._last_emitted = None
+
+    def start(self, window):
+        if not WINDOWS or self.thread or getattr(window, "hidden", False):
+            return
+        from .window_manager import Win32Utils
+        self.hwnd = Win32Utils.get_hwnd(window)
+        if not self.hwnd:
+            return
+        rect = wt.RECT()
+        if user.GetWindowRect(self.hwnd, ct.byref(rect)):
+            w, h = rect.right - rect.left, rect.bottom - rect.top
+            if w > 0 and h > 0:
+                self._base = (w, h)
+                self._free_origin = (rect.left, rect.top)
+        self._stopping.clear()
+        self._ready.clear()
+        self.thread = threading.Thread(target=self._listen, daemon=True, name="Astra overlay")
+        self.thread.start()
+        self._ready.wait(1.0)
+        Win32Utils.set_click_through(window, self.manager.click_through_enabled)
+
+    @property
+    def running(self) -> bool:
+        return bool(self.thread and self.thread.is_alive() and not self._stopping.is_set())
+
+    def get_state(self) -> dict:
+        with self._lock:
+            return {
+                "anchor": self.anchor,
+                "pose": self.pose,
+                "direction": self.motion.direction,
+                "scale": self.scale,
+                "hotkey": self.hotkey or "Alt+Z",
+                "hotkey_active": bool(self.hotkey),
+                "visible": self._desired,
+                "fullscreen": self._full,
+                "running": self.running,
+            }
+
+    def _emit_ui_state(self) -> None:
+        payload = self.get_state()
+        snapshot = tuple(payload.values())
+        if snapshot == self._last_emitted:
+            return
+        self._last_emitted = snapshot
+        script = f"window.dispatchEvent(new CustomEvent('astra-overlay', {{ detail: {json.dumps(payload)} }}));"
+        for win in (getattr(self.manager, "avatar_win", None), getattr(self.manager, "dashboard_win", None)):
+            if win is not None and hasattr(win, "evaluate_js"):
+                try:
+                    win.evaluate_js(script)
+                except Exception:
+                    pass
+
+    def _schedule(self) -> bool:
+        with self._lock:
+            tid = self.tid
+            if not tid or self._scheduled:
+                return False
+            self._scheduled = True
+        if not user or not user.PostThreadMessageW(tid, WM_REFRESH, 0, 0):
+            with self._lock:
+                self._scheduled = False
+            return False
+        return True
+
+    def restore(self, anchor, scale):
+        """Load saved preferences before creating the Win32 thread or calling JavaScript."""
+        with self._lock:
+            self.anchor = anchor
+            self.scale = scale
+            self.pose = initial_pose(anchor)
+
+    def set_scale(self, scale):
+        with self._lock:
+            if self.anchor == "free" and self.hwnd and user:
+                rect = wt.RECT()
+                if user.GetWindowRect(self.hwnd, ct.byref(rect)):
+                    self._free_origin = (rect.left, rect.top)
+            self.scale = scale
+            self._applied = None
+        self._schedule()
+        self._emit_ui_state()
+
+    def hold(self, active):
+        with self._lock:
+            self._held = bool(active)
+        self._schedule()
+
+    def move_to_cursor(self, x, y):
+        if not self.running or not user:
+            return False
+        cursor = wt.POINT()
+        if not user.GetCursorPos(ct.byref(cursor)):
+            return False
+        with self._lock:
+            self.anchor, self.pose = "free", "standing"
+            self._free_origin = (cursor.x - round(x * self._base[0] * self.scale / 100),
+                                 cursor.y - round(y * self._base[1] * self.scale / 100))
+            self._applied = None
+        self._schedule()
+        return True
+
+    def place(self, anchor: str, feet: Optional[float] = None) -> dict:
+        if anchor not in ANCHORS:
+            raise ValueError("Неизвестная позиция")
+        with self._lock:
+            if self.anchor == "free" and anchor != "free" and self.hwnd and user:
+                rect = wt.RECT()
+                if user.GetWindowRect(self.hwnd, ct.byref(rect)):
+                    self._free_origin = (rect.left, rect.top)
+            self.anchor = anchor
+            if feet is not None and isinstance(feet, (int, float)) and 0.3 <= feet <= 1.0:
+                self.feet = float(feet)
+            self.pose = initial_pose(anchor)
+            self._applied = None
+        self._schedule()
+        self._emit_ui_state()
+        return self.get_state()
+
+    def show(self, enabled: bool) -> None:
+        with self._lock:
+            self._desired = bool(enabled)
+        self.manager._avatar_visible = bool(enabled)
+        self._schedule()
+        self._emit_ui_state()
+
+    def stop(self) -> None:
+        self._stopping.set()
+        with self._lock:
+            tid = self.tid
+        if tid and self.thread and self.thread.is_alive() and user:
+            user.PostThreadMessageW(tid, WM_STOP, 0, 0)
+            if self.thread is not threading.current_thread():
+                self.thread.join(timeout=1.0)
+
+    def _set_interval(self, interval):
+        if self._interval == interval:
+            return
+        if self._timer:
+            user.KillTimer(None, self._timer)
+        self._timer = user.SetTimer(None, 0, interval, None) if interval else 0
+        self._interval = interval if self._timer else 0
+
+    def _update(self) -> None:
+        with self._lock:
+            anchor = self.anchor
+            feet = self.feet
+            desired = self._desired
+            held = self._held
+            base = tuple(round(d * self.scale / 100) for d in self._base)
+        target = user.GetForegroundWindow()
+        useful = bool(target and target != self.hwnd and not user.IsIconic(target))
+        window_rect = None
+        if useful:
+            name = ct.create_unicode_buffer(100)
+            user.GetClassNameW(target, name, len(name))
+            useful = name.value not in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+        if useful:
+            rect = wt.RECT()
+            # Exclude the invisible resize border from a window's seating edge.
+            if ((WINDOWS and dwm.DwmGetWindowAttribute(target, 9, ct.byref(rect), ct.sizeof(rect)) == 0)
+                    or user.GetWindowRect(target, ct.byref(rect))):
+                window_rect = _rect(rect)
+        monitor = user.MonitorFromWindow(target if useful and anchor in ("window", "auto") else self.hwnd, 2)
+        if anchor == "free" and self._free_origin and self._applied is None:
+            x, y = self._free_origin
+            monitor = user.MonitorFromPoint(wt.POINT(x + base[0] // 2, y + base[1] // 2), 2)
+        info = MonitorInfo()
+        info.cbSize = ct.sizeof(info)
+        if not user.GetMonitorInfoW(monitor, ct.byref(info)):
+            return
+        bounds = _rect(info.monitor)
+        work = _rect(info.work)
+        full = is_fullscreen_rect(window_rect, bounds)
+        show = desired and not full
+        where, next_pose, interval = self.motion.step(
+            time.monotonic(), anchor, show and not held, work, bounds, window_rect, base, feet)
+        self._set_interval(interval)
+        with self._lock:
+            self._full = full
+            self.pose = next_pose
+        if self._shown != show:
+            user.ShowWindowAsync(self.hwnd, 4 if show else 0)  # SW_SHOWNOACTIVATE / SW_HIDE
+            self._shown = show
+        flags = SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+        if anchor == "free":
+            if self._applied != "free":
+                if self._free_origin is not None:
+                    x, y = self._free_origin
+                    width, height = where[2:]
+                    where = (max(work[0], min(x, work[2] - width)),
+                             max(work[1], min(y, work[3] - height)), width, height)
+                else:
+                    flags |= SWP_NOMOVE
+                self._applied = "free"
+                user.SetWindowPos(self.hwnd, HWND_TOPMOST, *where, flags)
+        else:
+            if self._applied != where:
+                self._applied = where
+                user.SetWindowPos(self.hwnd, HWND_TOPMOST, *where, flags)
+        self._emit_ui_state()
+
+    def _register_hotkey(self) -> str:
+        for modifiers, label in ((ALT_Z, "Alt+Z"), (ALT_SHIFT_Z, "Alt+Shift+Z")):
+            if user.RegisterHotKey(None, HOTKEY_ID, modifiers, ord("Z")):
+                return label
+        return ""
+
+    def _listen(self) -> None:
+        msg = wt.MSG()
+        user.PeekMessageW(ct.byref(msg), None, 0, 0, 0)
+        tid = kernel.GetCurrentThreadId()
+        with self._lock:
+            self.tid = tid
+        hooks = []
+        follow_hook = None
+        follow_window = None
+        registered_hotkey = ""
+
+        @_WinEvent
+        def notify(_, event, hwnd, obj, child, thread, when):
+            if hwnd != self.hwnd and (event != LOCATION or (hwnd == follow_window and obj == 0 and child == 0)):
+                self._schedule()
+
+        try:
+            registered_hotkey = self._register_hotkey()
+            with self._lock:
+                self.hotkey = registered_hotkey
+            for event in (FOREGROUND, MOVESIZEEND):
+                hook = user.SetWinEventHook(event, event, None, notify, 0, 0, 0)
+                if hook:
+                    hooks.append(hook)
+            self._ready.set()
+            self._schedule()
+            self._emit_ui_state()
+            while not self._stopping.is_set() and user.GetMessageW(ct.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_STOP:
+                    break
+                if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
+                    with self._lock:
+                        next_visible = not self._desired
+                    self.show(next_visible)
+                elif msg.message == WM_TIMER and msg.wParam == self._timer:
+                    self._update()
+                elif msg.message == WM_REFRESH:
+                    with self._lock:
+                        self._scheduled = False
+                        current_anchor = self.anchor
+                    self._update()
+                    current = user.GetForegroundWindow() if current_anchor in ("window", "auto") else None
+                    if current != follow_window:
+                        if follow_hook:
+                            user.UnhookWinEvent(follow_hook)
+                            follow_hook = None
+                        follow_window = current
+                        if current and current != self.hwnd:
+                            fg_tid = user.GetWindowThreadProcessId(current, None)
+                            if fg_tid:
+                                follow_hook = user.SetWinEventHook(LOCATION, LOCATION, None, notify, 0, fg_tid, 0)
+                else:
+                    user.TranslateMessage(ct.byref(msg))
+                    user.DispatchMessageW(ct.byref(msg))
+        except Exception:
+            log.exception("Overlay events stopped")
+        finally:
+            self._set_interval(0)
+            for hook in (*hooks, follow_hook):
+                if hook:
+                    user.UnhookWinEvent(hook)
+            if registered_hotkey:
+                user.UnregisterHotKey(None, HOTKEY_ID)
+            with self._lock:
+                self.hotkey = ""
+                self.tid = None
+                self._scheduled = False
+            self._ready.set()

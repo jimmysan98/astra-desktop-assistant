@@ -1,0 +1,188 @@
+"""Unit tests for transparent avatar overlay geometry, Win32 64-bit ctypes bindings, hotkeys, and docking."""
+from __future__ import annotations
+
+import ctypes as ct
+import sys
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from astra_assistant.app import overlay
+from astra_assistant.app import window_manager
+
+
+class TestOverlayGeometry(unittest.TestCase):
+    """Pure tests for dock_rect, dock_pose, and fullscreen detection."""
+
+    def test_dock_rect_taskbar_and_free(self):
+        work = (0, 0, 1920, 1040)
+        left, top, width, height = overlay.dock_rect(work, None, (420, 600), "taskbar", 0.97)
+        self.assertEqual((width, height), (420, 600))
+        self.assertEqual(left, 1920 - 16 - 420)
+        self.assertEqual(top, 1040 - round(600 * 0.97))
+        self.assertGreaterEqual(top, 0)
+        self.assertEqual(overlay.dock_pose(work, None, "taskbar"), "standing")
+        self.assertEqual(overlay.dock_pose(work, None, "free"), "standing")
+
+    def test_dock_rect_window_sitting_and_scaling(self):
+        work = (0, 0, 1920, 1040)
+        # Plenty of headroom (top=480 >= 148)
+        target = (300, 480, 1400, 960)
+        self.assertEqual(overlay.dock_pose(work, target, "window"), "sitting")
+        left, top, width, height = overlay.dock_rect(work, target, (420, 600), "window", 0.97)
+        self.assertEqual((width, height), (420, 600))
+        self.assertEqual(left, 1400 - 8 - 420)
+        self.assertEqual(top, 480 - round(600 * 0.64))
+
+        # Tight headroom (top=200 >= 148, smaller than 0.64 * 600 = 384 -> scales down, never clips y0)
+        tight_target = (300, 200, 1400, 900)
+        left2, top2, width2, height2 = overlay.dock_rect(work, tight_target, (420, 600), "window", 0.97)
+        self.assertGreaterEqual(top2, 0)
+        self.assertLess(height2, 600)
+        self.assertLess(width2, 420)
+        self.assertGreaterEqual(left2, 0)
+
+    def test_dock_rect_window_insufficient_headroom_or_invalid_target_falls_back(self):
+        work = (0, 0, 1920, 1040)
+        # Maximized/near-top window (headroom < 148)
+        near_top = (0, 80, 1920, 1040)
+        self.assertEqual(overlay.dock_pose(work, near_top, "window"), "standing")
+        rect = overlay.dock_rect(work, near_top, (420, 600), "window", 0.97)
+        self.assertEqual(rect, overlay.dock_rect(work, None, (420, 600), "taskbar", 0.97))
+
+        # Minimized Win32 rect (-32000, -32000, -31840, -31972)
+        minimized = (-32000, -32000, -31840, -31972)
+        self.assertEqual(overlay.dock_pose(work, minimized, "window"), "standing")
+        self.assertEqual(
+            overlay.dock_rect(work, minimized, (420, 600), "window", 0.97),
+            overlay.dock_rect(work, None, (420, 600), "taskbar", 0.97),
+        )
+
+    def test_dock_rect_secondary_monitor_negative_origin(self):
+        work = (-1920, 0, 0, 1040)
+        target = (-1600, 500, -200, 980)
+        left, top, width, height = overlay.dock_rect(work, target, (420, 600), "window", 0.97)
+        self.assertGreaterEqual(left, -1920)
+        self.assertLessEqual(left + width, 0)
+        self.assertGreaterEqual(top, 0)
+
+    def test_is_fullscreen_rect(self):
+        bounds = (0, 0, 1920, 1080)
+        self.assertTrue(overlay.is_fullscreen_rect((0, 0, 1920, 1080), bounds))
+        self.assertTrue(overlay.is_fullscreen_rect((-8, 0, 1928, 1088), bounds))
+        self.assertFalse(overlay.is_fullscreen_rect((100, 100, 1800, 900), bounds))
+        self.assertFalse(overlay.is_fullscreen_rect(None, bounds))
+
+
+class TestOverlayWin32BindingsAndLifecycle(unittest.TestCase):
+    """Verify 64-bit ctypes bindings, thread-safe scheduling, hotkey fallback, and WindowManager anchor API."""
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only ctypes check")
+    def test_ctypes_64bit_signatures_configured(self):
+        required_user = [
+            "GetForegroundWindow",
+            "MonitorFromWindow",
+            "GetMonitorInfoW",
+            "GetWindowRect",
+            "GetWindowThreadProcessId",
+            "SetWindowPos",
+            "GetClassNameW",
+            "ShowWindowAsync",
+            "SetWinEventHook",
+            "UnhookWinEvent",
+            "RegisterHotKey",
+            "UnregisterHotKey",
+            "PostThreadMessageW",
+            "PeekMessageW",
+            "GetMessageW",
+            "TranslateMessage",
+            "DispatchMessageW",
+        ]
+        for fn_name in required_user:
+            fn = getattr(overlay.user, fn_name)
+            self.assertIsNotNone(fn.argtypes, f"overlay.user.{fn_name}.argtypes must be set")
+            self.assertIsNotNone(fn.restype, f"overlay.user.{fn_name}.restype must be set")
+
+        self.assertEqual(overlay.kernel.GetCurrentThreadId.argtypes, ())
+        self.assertIsNotNone(overlay.kernel.GetCurrentThreadId.restype)
+
+        get_long = getattr(window_manager.user32, "GetWindowLongPtrW", getattr(window_manager.user32, "GetWindowLongW"))
+        set_long = getattr(window_manager.user32, "SetWindowLongPtrW", getattr(window_manager.user32, "SetWindowLongW"))
+        self.assertIsNotNone(get_long.argtypes)
+        self.assertEqual(get_long.restype, ct.c_ssize_t)
+        self.assertIsNotNone(set_long.argtypes)
+        self.assertEqual(set_long.restype, ct.c_ssize_t)
+
+    def test_schedule_coalesces_concurrent_calls(self):
+        mgr = window_manager.WindowManager()
+        ov = mgr.overlay
+        ov.tid = 12345
+        posted = []
+
+        fake_user = MagicMock()
+        fake_user.PostThreadMessageW.side_effect = lambda tid, msg, w, l: (posted.append((tid, msg)), 1)[1]
+
+        with patch.object(overlay, "user", fake_user):
+            results = []
+            threads = [threading.Thread(target=lambda: results.append(ov._schedule())) for _ in range(10)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0], (12345, overlay.WM_REFRESH))
+        self.assertEqual(results.count(True), 1)
+
+        # If PostThreadMessageW fails, _scheduled resets to False so future schedules succeed
+        ov._scheduled = False
+        fake_user.PostThreadMessageW.side_effect = lambda *args: 0
+        with patch.object(overlay, "user", fake_user):
+            self.assertFalse(ov._schedule())
+            self.assertFalse(ov._scheduled)
+
+    def test_hotkey_fallback_alt_z_to_alt_shift_z(self):
+        mgr = window_manager.WindowManager()
+        ov = mgr.overlay
+        calls = []
+
+        fake_user = MagicMock()
+
+        def fake_register(hwnd, hot_id, mod, vk):
+            calls.append((hot_id, mod, vk))
+            return 0 if mod == overlay.ALT_Z else 1
+
+        fake_user.RegisterHotKey.side_effect = fake_register
+        with patch.object(overlay, "user", fake_user):
+            label = ov._register_hotkey()
+
+        self.assertEqual(label, "Alt+Shift+Z")
+        self.assertEqual(
+            calls,
+            [
+                (overlay.HOTKEY_ID, overlay.ALT_Z, ord("Z")),
+                (overlay.HOTKEY_ID, overlay.ALT_SHIFT_Z, ord("Z")),
+            ],
+        )
+
+    def test_window_manager_anchor_and_state(self):
+        avatar_win = MagicMock()
+        avatar_win.evaluated = []
+        avatar_win.evaluate_js.side_effect = lambda s: avatar_win.evaluated.append(s)
+        mgr = window_manager.WindowManager(avatar_window=avatar_win)
+
+        state = mgr.set_avatar_anchor("taskbar", feet=0.95)
+        self.assertEqual(state["anchor"], "taskbar")
+        self.assertEqual(state["pose"], "standing")
+        self.assertEqual(state["hotkey"], "Alt+Z")
+        self.assertTrue(any("astra-overlay" in s for s in avatar_win.evaluated))
+
+        with self.assertRaises(ValueError):
+            mgr.set_avatar_anchor("invalid_anchor")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,118 @@
+"""Overlap Vosk decoding with WASAPI capture, one serial decoder per live input."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+import threading
+import time
+
+from .providers._settings import resource_path
+
+
+def _idle_timeout(default: int = 60) -> int:
+    raw = os.environ.get("ASTRA_IDLE_SECONDS", "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return default
+
+
+def use_live_vosk():
+    engine = os.getenv("ASTRA_STT", "auto").lower()
+    if engine != "auto":
+        return engine == "vosk"
+    # Leave backend selection to the existing worker if Whisper is installed.
+    return not any(resource_path("ASTRA_WHISPER_MODEL", "models/" + folder).is_dir()
+                   for folder in ("faster-whisper-small", "faster-whisper-large-v3-turbo"))
+
+
+class LiveVosk:
+    def __init__(self):
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="AstraVosk")
+        self.model = self.pending = None
+        self.last = 0.0
+        self.timeout = _idle_timeout()
+        self._closed = False
+        self._lock = threading.Lock()
+        self._status = "idle"
+        self._last_error = ""
+        self.reset()
+
+    def _set_status(self, state: str, error: str = "") -> None:
+        with self._lock:
+            self._status = state
+            self._last_error = error
+
+    def status(self) -> dict[str, object]:
+        with self._lock:
+            return {
+                "state": self._status,
+                "ready": self.model is not None and not self._closed,
+                "error": self._last_error,
+            }
+
+    def reset(self):
+        self.state = {"parts": []}
+        self.offset = 0
+
+    def _decode(self, state, data, final):
+        try:
+            if "failed" in state:
+                raise RuntimeError("Cannot reuse incomplete transcript")
+            if "decoder" not in state:
+                import vosk
+                if hasattr(vosk, "SetLogLevel"):
+                    vosk.SetLogLevel(-1)
+                if self.model is None:
+                    self._set_status("loading")
+                    path = resource_path("ASTRA_VOSK_MODEL", "vosk/vosk-model-small-ru-0.22")
+                    try:
+                        self.model = vosk.Model(str(path))
+                    except Exception as exc:
+                        if not path.is_dir():
+                            raise FileNotFoundError("Локальная модель Vosk не найдена.") from exc
+                        raise
+                state["decoder"] = vosk.KaldiRecognizer(self.model, 16000)
+            self._set_status("decoding")
+            decoder = state["decoder"]
+            if data and decoder.AcceptWaveform(data):
+                state["parts"].append(json.loads(decoder.Result()).get("text", ""))
+            if final:
+                state["parts"].append(json.loads(decoder.FinalResult()).get("text", ""))
+                text = " ".join(filter(None, state["parts"])).strip()
+                self._set_status("ready")
+                return text
+        except Exception as exc:
+            state["failed"] = True
+            self._set_status("error", type(exc).__name__)
+            if final:
+                raise
+
+    def feed(self, speech, final=False):
+        # At most one speculative write. Accumulate the rest in the bounded VAD
+        # buffer and flush all outstanding bytes exactly once on the final frame.
+        if self._closed:
+            return None
+        if not speech:
+            if self.pending and self.pending.done() and time.monotonic() - self.last > self.timeout:
+                self.model = self.pending = None
+                self._set_status("idle")
+            return None
+        if not final and (len(speech) - self.offset < 4096 or self.pending and not self.pending.done()):
+            return None
+        self.last = time.monotonic()
+        self._set_status("decoding")
+        self.pending = self.pool.submit(self._decode, self.state, bytes(speech[self.offset:]), final)
+        self.offset = len(speech)
+        if final:
+            self.reset()
+            return self.pending
+        return None
+
+    def close(self):
+        self._closed = True
+        self.pool.shutdown(wait=True, cancel_futures=True)
+        self.model = self.pending = None
+        self._set_status("closed")
+        self.reset()

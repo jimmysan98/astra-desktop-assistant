@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100%" height="100%">
+  <defs>
+    <!-- Cyan to Deep Cobalt Linear Gradient -->
+    <linearGradient id="astra-cyan-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00f5ff" />
+      <stop offset="50%" stop-color="#5cb8e8" />
+      <stop offset="100%" stop-color="#3b82f6" />
+    </linearGradient>
+
+    <!-- Purple to Violet Gradient -->
+    <linearGradient id="astra-purple-grad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#7928ca" />
+      <stop offset="100%" stop-color="#c084fc" />
+    </linearGradient>
+
+    <!-- Jarvis Reactor Gold Gradient -->
+    <radialGradient id="jarvis-core-grad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="30%" stop-color="#ffe699" />
+      <stop offset="70%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#d97706" stop-opacity="0.8" />
+    </radialGradient>
+
+    <!-- Core Glow Filter -->
+    <filter id="neon-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2.5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <filter id="intense-glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="4" result="blur1" />
+      <feGaussianBlur stdDeviation="1.5" result="blur2" />
+      <feMerge>
+        <feMergeNode in="blur1" />
+        <feMergeNode in="blur2" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <style>
+    .tech-ring-outer {
+      transform-origin: 50px 50px;
+      animation: astra-spin-cw 16s linear infinite;
+    }
+    .tech-ring-inner {
+      transform-origin: 50px 50px;
+      animation: astra-spin-ccw 10s linear infinite;
+    }
+    .core-pulse {
+      transform-origin: 50px 50px;
+      animation: astra-core-breathing 2.5s ease-in-out infinite alternate;
+    }
+    .star-points {
+      transform-origin: 50px 50px;
+      animation: astra-star-sheen 3s ease-in-out infinite alternate;
+    }
+    @keyframes astra-spin-cw {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    @keyframes astra-spin-ccw {
+      0% { transform: rotate(360deg); }
+      100% { transform: rotate(0deg); }
+    }
+    @keyframes astra-core-breathing {
+      0% { transform: scale(0.92); opacity: 0.85; filter: drop-shadow(0 0 3px rgba(0,245,255,0.6)); }
+      100% { transform: scale(1.08); opacity: 1; filter: drop-shadow(0 0 10px rgba(0,245,255,1)); }
+    }
+    @keyframes astra-star-sheen {
+      0% { opacity: 0.9; }
+      100% { opacity: 1; filter: drop-shadow(0 0 6px rgba(245,158,11,0.8)); }
+    }
+  </style>
+
+  <!-- Outer HUD Ring Frame -->
+  <circle cx="50" cy="50" r="46" fill="none" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1.2" />
+
+  <!-- Animated Outer Tech Ring with Segmented Ticks -->
+  <g class="tech-ring-outer">
+    <circle cx="50" cy="50" r="42" fill="none" stroke="url(#astra-cyan-grad)" stroke-width="1.8" stroke-dasharray="14 8 32 10 4 6 22 12" stroke-linecap="round" opacity="0.85" filter="url(#neon-glow)" />
+    <!-- Orbiting Energy Dots -->
+    <circle cx="50" cy="8" r="2.2" fill="#00f5ff" />
+    <circle cx="50" cy="92" r="2.2" fill="#c084fc" />
+    <circle cx="8" cy="50" r="1.6" fill="#5cb8e8" />
+    <circle cx="92" cy="50" r="1.6" fill="#f59e0b" />
+  </g>
+
+  <!-- Animated Counter-Rotating Ring -->
+  <g class="tech-ring-inner">
+    <circle cx="50" cy="50" r="34" fill="none" stroke="url(#astra-purple-grad)" stroke-width="1.4" stroke-dasharray="6 14 18 8 2 10" stroke-linecap="round" opacity="0.7" />
+    <polygon points="50,18 52,22 48,22" fill="#00f5ff" />
+    <polygon points="50,82 52,78 48,78" fill="#c084fc" />
+  </g>
+
+  <!-- Hexagonal Sensor Frame -->
+  <polygon points="50,22 74,36 74,64 50,78 26,64 26,36" fill="rgba(18, 20, 24, 0.6)" stroke="rgba(92, 184, 232, 0.25)" stroke-width="1.2" />
+
+  <!-- Celestial Diamond 4-Point Star (Astra Symbol) -->
+  <g class="star-points" filter="url(#intense-glow)">
+    <!-- Vertical beam -->
+    <path d="M 50 15 C 50 32 40 46 22 50 C 40 54 50 68 50 85 C 50 68 60 54 78 50 C 60 46 50 32 50 15 Z" fill="url(#astra-cyan-grad)" opacity="0.9" />
+    <!-- Cross diagonal mini-sparkle -->
+    <path d="M 50 28 C 50 40 42 46 32 50 C 42 54 50 60 50 72 C 50 60 58 54 68 50 C 58 46 50 40 50 28 Z" fill="url(#astra-purple-grad)" opacity="0.75" />
+  </g>
+
+  <!-- Inner Arc Reactor Core (Jarvis Offline Engine) -->
+  <g class="core-pulse">
+    <circle cx="50" cy="50" r="14" fill="none" stroke="#00f5ff" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.9" />
+    <circle cx="50" cy="50" r="10" fill="url(#jarvis-core-grad)" filter="url(#intense-glow)" />
+    <!-- Bright Center Point -->
+    <circle cx="50" cy="50" r="4.5" fill="#ffffff" />
+  </g>
+</svg>

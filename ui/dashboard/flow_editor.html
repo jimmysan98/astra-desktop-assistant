@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ru" data-theme="obsidian">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const theme = localStorage.getItem('astra_saved_theme');
+      if (['obsidian', 'titan', 'ember', 'steel', 'aurora', 'pearl'].includes(theme)) {
+        document.documentElement.dataset.theme = theme;
+      }
+    } catch {}
+  </script>
+  <link rel="icon" type="image/x-icon" href="../assets/astra.ico">
+  <title>Редактор сценариев · Астра</title>
+  <link rel="stylesheet" href="flow_editor.css">
+  <script type="module" src="flow_editor.js"></script>
+</head>
+<body class="flow-app-shell">
+  <header class="flow-top-toolbar">
+    <div class="flow-identity">
+      <a class="flow-back" href="dashboard.html?tab=workshop"><span data-flow-icon="back"></span>Мастерская</a>
+      <div class="flow-name">
+        <label class="sr-only" for="flow-name-input">Название сценария</label>
+        <input class="flow-input" type="text" id="flow-name-input" maxlength="90" placeholder="Название сценария" autocomplete="off">
+        <span id="flow-save-state" class="flow-save-state" role="status">Черновик</span>
+      </div>
+    </div>
+    <div class="flow-header-actions" aria-label="Действия со сценарием">
+      <button class="flow-button" id="btn-open-import" type="button"><span data-flow-icon="import"></span>Импорт</button>
+      <button class="flow-button" id="btn-open-export" type="button"><span data-flow-icon="export"></span>Экспорт</button>
+      <button class="flow-button flow-button-test" id="btn-run-flow" type="button"><span data-flow-icon="flask"></span>Симуляция</button>
+      <button class="flow-button flow-button-primary" id="btn-execute-flow" type="button" disabled><span data-flow-icon="play"></span>Запустить</button>
+    </div>
+  </header>
+
+  <div class="flow-layout">
+    <aside class="flow-sidebar" id="flow-library" aria-label="Библиотека редактора">
+      <div class="flow-sidebar-top">
+        <div class="flow-segments" aria-label="Раздел библиотеки">
+          <button type="button" id="btn-show-nodes" aria-pressed="true" aria-controls="flow-nodes-panel">Узлы</button>
+          <button type="button" id="btn-show-scenarios" aria-pressed="false" aria-controls="flow-scenarios-panel">Сценарии</button>
+        </div>
+      </div>
+      <section class="flow-library-panel" id="flow-nodes-panel" aria-label="Библиотека узлов">
+        <label class="flow-search">
+          <span data-flow-icon="search"></span>
+          <input type="search" id="flow-node-search" placeholder="Найти узел" aria-label="Найти узел" autocomplete="off">
+        </label>
+        <div class="flow-library-scroll" id="flow-node-library"></div>
+      </section>
+      <section class="flow-library-panel" id="flow-scenarios-panel" aria-label="Сохранённые сценарии" hidden>
+        <div class="flow-library-scroll">
+          <button type="button" class="flow-button flow-new" id="btn-new-flow"><span data-flow-icon="plus"></span>Новый сценарий</button>
+          <div id="flow-saved-list" class="flow-saved-list"></div>
+          <h2>Шаблоны</h2>
+          <div id="flow-preset-list" class="flow-saved-list"></div>
+        </div>
+      </section>
+    </aside>
+
+    <section class="flow-workspace" aria-label="Холст сценария">
+      <div class="flow-canvas-tools">
+        <div class="flow-canvas-actions" aria-label="Холст">
+          <button class="flow-button flow-icon-button" id="btn-toggle-library" type="button" title="Скрыть библиотеку" aria-label="Скрыть библиотеку" aria-expanded="true" aria-controls="flow-library"><span data-flow-icon="panel"></span></button>
+          <button class="flow-button" id="btn-auto-layout" type="button" title="Автораскладка" aria-label="Автораскладка"><span data-flow-icon="layout"></span><span>Автораскладка</span></button>
+          <span class="flow-tool-divider" aria-hidden="true"></span>
+          <button class="flow-button flow-icon-button" id="btn-flow-undo" type="button" title="Отменить (Ctrl+Z)" aria-label="Отменить" disabled><span data-flow-icon="undo"></span></button>
+          <button class="flow-button flow-icon-button" id="btn-flow-redo" type="button" title="Повторить (Ctrl+Shift+Z)" aria-label="Повторить" disabled><span data-flow-icon="redo"></span></button>
+          <details class="flow-menu" id="flow-more">
+            <summary class="flow-button flow-icon-button" title="Действия со сценарием" aria-label="Действия со сценарием"><span data-flow-icon="more"></span></summary>
+            <div class="flow-menu-items">
+              <button type="button" id="btn-save-flow"><span data-flow-icon="save"></span>Сохранить сценарий</button>
+              <button type="button" id="btn-duplicate-flow"><span data-flow-icon="copy"></span>Создать копию</button>
+              <button type="button" id="btn-clear-canvas"><span data-flow-icon="clear"></span>Очистить холст</button>
+              <button type="button" id="btn-delete-flow" class="flow-danger"><span data-flow-icon="trash"></span>Удалить сценарий</button>
+            </div>
+          </details>
+        </div>
+        <div class="flow-zoom" aria-label="Масштаб холста">
+          <button class="flow-button flow-icon-button" id="btn-zoom-out" type="button" title="Уменьшить масштаб" aria-label="Уменьшить масштаб"><span data-flow-icon="minus"></span></button>
+          <span id="zoom-level-text">100%</span>
+          <button class="flow-button flow-icon-button" id="btn-zoom-in" type="button" title="Увеличить масштаб" aria-label="Увеличить масштаб"><span data-flow-icon="plus"></span></button>
+          <button class="flow-button flow-icon-button" id="btn-zoom-reset" type="button" title="Масштаб 100%" aria-label="Масштаб 100%"><span data-flow-icon="ratio"></span></button>
+          <button class="flow-button" id="btn-center-view" type="button" title="Вписать весь граф в окно"><span data-flow-icon="fit"></span><span>Вписать</span></button>
+        </div>
+      </div>
+
+      <div class="flow-stage">
+        <main class="canvas-viewport" id="canvas-viewport" tabindex="0" aria-label="Граф сценария">
+          <div class="canvas-plane" id="canvas-plane">
+            <svg class="connections-layer" id="connections-layer" width="1" height="1" aria-label="Связи сценария">
+              <g id="edges-group"></g>
+              <path id="temp-wire-path" class="flow-edge-path flow-temp-path" hidden></path>
+            </svg>
+            <div class="nodes-layer" id="nodes-layer"></div>
+          </div>
+          <div class="flow-empty-canvas" id="flow-canvas-empty">
+            <span class="flow-empty-icon" data-flow-icon="layout"></span>
+            <h1>Добавьте первый узел</h1>
+            <p>Выберите узел слева или перетащите его сюда.</p>
+          </div>
+          <div class="flow-canvas-hints" id="flow-canvas-hints" hidden>Выберите вход узла. Esc отменяет соединение.</div>
+          <div class="flow-status-pill" id="flow-status-pill" role="status">
+            <span class="flow-status-dot" aria-hidden="true"></span><span id="flow-status-text">0 узлов · 0 связей</span>
+          </div>
+        </main>
+
+        <aside class="flow-inspector" id="flow-inspector" aria-label="Параметры узла" hidden>
+          <header>
+            <h2 id="flow-inspector-title">Параметры</h2>
+            <button type="button" class="flow-button flow-icon-button" id="btn-close-inspector" title="Закрыть параметры" aria-label="Закрыть параметры"><span data-flow-icon="close"></span></button>
+          </header>
+          <div id="flow-inspector-body"></div>
+        </aside>
+      </div>
+
+      <footer class="execution-console" id="execution-console">
+        <div class="flow-console-header">
+          <button id="console-toggle-header" type="button" class="flow-button" aria-controls="console-logs-container" aria-expanded="false"><span data-flow-icon="log"></span>Журнал<span data-flow-icon="chevron" id="console-toggle-icon"></span></button>
+          <span id="console-status-pill" class="flow-console-status" role="status">Готов к проверке</span>
+          <label class="flow-simulation-option" for="flow-simulation-branch">Ветви симуляции</label>
+          <select class="flow-input" id="flow-simulation-branch" aria-label="Выбор ветви в симуляции">
+            <option value="auto">По параметрам</option>
+            <option value="true">Да</option>
+            <option value="false">Нет</option>
+          </select>
+          <button id="btn-clear-console" class="flow-button flow-icon-button" type="button" title="Очистить журнал" aria-label="Очистить журнал"><span data-flow-icon="trash"></span></button>
+        </div>
+        <div id="console-logs-container" class="flow-console-logs" role="log" aria-label="Журнал сценария" hidden></div>
+      </footer>
+    </section>
+  </div>
+
+  <dialog id="import-modal" class="flow-dialog" closedby="any" aria-labelledby="flow-import-title">
+    <header><h2 id="flow-import-title">Импорт сценария</h2><button class="flow-button flow-icon-button" id="btn-close-import" type="button" title="Закрыть" aria-label="Закрыть"><span data-flow-icon="close"></span></button></header>
+    <p>Вставьте JSON или выберите файл. Импорт создаст отдельный сценарий.</p>
+    <label class="sr-only" for="import-json-textarea">JSON сценария</label>
+    <textarea class="flow-input flow-code" id="import-json-textarea" rows="8" spellcheck="false" placeholder="{ &quot;name&quot;: …, &quot;nodes&quot;: [], &quot;edges&quot;: [] }"></textarea>
+    <label class="flow-file" for="import-file-input">Файл JSON</label>
+    <input type="file" id="import-file-input" accept=".json,application/json">
+    <p id="flow-import-error" class="flow-error" role="status" hidden></p>
+    <footer><button class="flow-button" id="btn-cancel-import" type="button">Отмена</button><button class="flow-button flow-button-primary" id="btn-confirm-import" type="button">Импортировать</button></footer>
+  </dialog>
+
+  <dialog id="export-modal" class="flow-dialog" closedby="any" aria-labelledby="flow-export-title">
+    <header><h2 id="flow-export-title">Экспорт сценария</h2><button class="flow-button flow-icon-button" id="btn-close-export" type="button" title="Закрыть" aria-label="Закрыть"><span data-flow-icon="close"></span></button></header>
+    <label class="sr-only" for="export-json-textarea">JSON для экспорта</label>
+    <textarea class="flow-input flow-code" id="export-json-textarea" rows="10" spellcheck="false" readonly></textarea>
+    <footer><button class="flow-button" id="btn-copy-export" type="button">Копировать JSON</button><button class="flow-button flow-button-primary" id="btn-download-export" type="button">Скачать JSON</button></footer>
+  </dialog>
+
+  <dialog id="flow-run-modal" class="flow-dialog flow-confirm" aria-labelledby="flow-run-title">
+    <header><h2 id="flow-run-title">Запустить сценарий?</h2></header>
+    <p>Сценарий «<strong id="flow-run-name"></strong>» выполнится один раз на этом компьютере. Возможные действия зависят от выбранных ветвей.</p>
+    <ul id="flow-run-effects"></ul>
+    <footer><form method="dialog"><button class="flow-button" type="submit" autofocus>Отмена</button></form><button class="flow-button flow-button-primary" id="btn-confirm-run" type="button">Запустить</button></footer>
+  </dialog>
+
+  <dialog id="flow-delete-modal" class="flow-dialog flow-confirm" aria-labelledby="flow-delete-title">
+    <header><h2 id="flow-delete-title">Удалить сценарий?</h2></header>
+    <p id="flow-delete-description"></p>
+    <footer><form method="dialog"><button class="flow-button" type="submit" autofocus>Отмена</button></form><button class="flow-button flow-danger" id="btn-confirm-delete-flow" type="button">Удалить</button></footer>
+  </dialog>
+
+  <div class="flow-toasts" id="toast-container" aria-live="polite"></div>
+</body>
+</html>

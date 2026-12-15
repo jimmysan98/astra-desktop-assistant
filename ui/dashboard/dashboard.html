@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="obsidian">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Astra Desktop Assistant</title>
+  <script>
+    try {
+      const theme = localStorage.getItem('astra_saved_theme');
+      if (['obsidian', 'titan', 'ember', 'steel', 'aurora', 'pearl'].includes(theme)) {
+        document.documentElement.dataset.theme = theme;
+      }
+    } catch {}
+  </script>
+  <link rel="icon" type="image/x-icon" href="../assets/astra.ico">
+  <link rel="icon" type="image/svg+xml" href="../assets/logo.svg">
+  <link rel="stylesheet" href="clay.css">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="themes.css">
+  <link rel="stylesheet" href="studio.css">
+  <link rel="stylesheet" href="home.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "../vendor/three.module.js",
+      "@pixiv/three-vrm": "../vendor/three-vrm.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app-container" data-view="home">
+    <svg width="0" height="0" aria-hidden="true" class="legacy-defs"><defs><linearGradient id="sound"><stop stop-color="var(--accent-cyan)"/></linearGradient></defs></svg>
+    <canvas id="desk-art" aria-hidden="true" hidden></canvas>
+    <header class="titlebar">
+      <div class="titlebar-brand no-drag">
+        <div class="brand-logo" title="Astra Desktop Assistant">
+          <svg class="brand-logo-svg" viewBox="0 0 40 40" width="31" height="31" aria-hidden="true">
+            <path d="M19 1C22 14 25 17 38 20C25 23 22 26 19 39C16 26 13 23 0 20C13 17 16 14 19 1Z" fill="currentColor"/>
+            <path d="M34 0L35 5L40 6L35 7L34 12L33 7L28 6L33 5Z" fill="var(--accent-purple)"/>
+          </svg>
+        </div>
+        <span class="brand-text">Astra</span>
+      </div>
+      <nav class="navigation-bar no-drag" aria-label="Разделы Astra">
+        <div class="nav-tabs">
+          <button class="nav-tab-btn active" type="button" data-tab="home" aria-controls="tab-home" aria-current="page"><span data-icon="home"></span>Главная</button>
+          <button class="nav-tab-btn" type="button" data-tab="desktop" aria-controls="tab-desktop"><span data-icon="desktop"></span>Рабочий стол</button>
+          <button class="nav-tab-btn" type="button" data-tab="flows" aria-controls="tab-flows"><span data-icon="commands"></span>Команды</button>
+          <button class="nav-tab-btn" type="button" data-tab="workshop" aria-controls="tab-workshop"><span data-icon="workshop"></span>Мастерская</button>
+          <button class="nav-tab-btn" type="button" data-tab="settings" aria-controls="tab-settings"><span data-icon="settings"></span>Настройки</button>
+        </div>
+      </nav>
+      <div class="titlebar-controls no-drag">
+        <button class="win-btn win-btn-minimize" id="btn-win-minimize" type="button" aria-label="Свернуть" title="Свернуть" disabled>─</button>
+        <button class="win-btn win-btn-maximize" id="btn-win-maximize" type="button" aria-label="Развернуть" title="Развернуть" disabled>□</button>
+        <button class="win-btn win-btn-close" id="btn-win-close" type="button" aria-label="Закрыть" title="Закрыть" disabled>✕</button>
+      </div>
+    </header>
+
+    <main class="main-viewport">
+      <section class="tab-pane active" id="tab-home" aria-label="Главная">
+        <div class="home-shell" id="home-shell" data-empty="true" data-history-open="false" data-details-open="false">
+          <aside class="history-rail" aria-label="Чаты">
+            <div class="history-toolbar">
+              <button class="home-icon-button" id="chat-history-toggle" type="button" title="История чатов" aria-label="История чатов" aria-expanded="false" aria-controls="chat-threads"><span data-icon="sidebar"></span></button>
+              <button class="new-chat-button" id="btn-new-chat" type="button" title="Новый чат" aria-label="Новый чат"><span data-icon="edit"></span><span>Новый чат</span></button>
+            </div>
+            <div class="history-list" id="chat-threads" hidden>
+              <h2>Чаты</h2>
+              <p id="chat-threads-empty">Здесь появятся ваши чаты.</p>
+              <ul id="chat-thread-list" aria-label="История чатов"></ul>
+            </div>
+          </aside>
+
+          <article class="conversation-pane" aria-label="Чат с Астрой">
+            <header class="conversation-top" id="conversation-top" hidden>
+              <div class="conversation-heading">
+                <h1 id="current-chat-title">Чат с Астрой</h1>
+                <p id="chat-mode-label">Режим «Чат»</p>
+              </div>
+              <button class="home-icon-button" id="btn-clear-chat" type="button" title="Удалить текущий чат" aria-label="Удалить текущий чат"><span data-icon="trash"></span></button>
+            </header>
+
+            <div class="conversation-main">
+              <div class="chat-history" id="chat-history-box" role="log" aria-label="Диалог" aria-relevant="additions">
+                <div class="home-hero" id="chat-empty">
+                  <h1><span id="home-identity">твоя Астра</span><span class="home-spark" aria-hidden="true">✦</span></h1>
+                  <p id="home-greeting">Привет!</p>
+                </div>
+              </div>
+
+              <div class="conversation-composer">
+                <p class="chat-feedback" id="chat-feedback" role="status"></p>
+                <div class="composer-tools" id="composer-tools" aria-label="Способ запроса" hidden>
+                  <button type="button" data-prompt="найди в интернете "><span data-icon="globe"></span>Поиск в интернете</button>
+                  <button type="button" data-prompt="найди файл "><span data-icon="document"></span>Найти файл</button>
+                  <button type="button" data-task-mode><span data-icon="briefcase"></span>Задачи</button>
+                </div>
+                <form class="chat-composer" id="chat-form" data-empty="true">
+                  <button class="home-icon-button" id="composer-tools-toggle" type="button" title="Действия в чате" aria-label="Действия в чате" aria-controls="composer-tools" aria-expanded="false"><span data-icon="plus"></span></button>
+                  <label class="visually-hidden" for="chat-input-text">Ваше сообщение</label>
+                  <input type="text" class="clay-input" id="chat-input-text" placeholder="Спроси о чём угодно…" autocomplete="off">
+                  <button class="chat-mic-btn home-icon-button" id="btn-speech-trigger" type="button" aria-label="Офлайн-распознавание речи" aria-pressed="false" title="Голосовой ввод" disabled><span data-icon="mic"></span></button>
+                  <button class="home-icon-button primary-send" id="btn-send-chat" type="submit" title="Отправить" aria-label="Отправить" disabled><span data-icon="send"></span></button>
+                  <button class="home-icon-button stop-send" id="btn-stop-chat" type="button" title="Остановить" aria-label="Остановить" hidden><span data-icon="stop"></span></button>
+                </form>
+                <div class="mic-readout" id="chat-mic-readout" role="status" hidden>
+                  <span class="mic-meter" role="meter" aria-label="Уровень микрофона" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></span>
+                  <span id="chat-mic-label">Микрофон выключен</span>
+                  <span id="chat-wake-hint" hidden></span>
+                </div>
+                <div class="home-shortcuts" id="home-shortcuts" aria-label="Быстрые действия">
+                  <button type="button" id="btn-last-chat" hidden><span data-icon="arrow"></span>Последний чат</button>
+                  <button type="button" id="home-mic-trigger" disabled><span data-icon="mic"></span><span id="home-mic-action">Включить микрофон</span></button>
+                  <button type="button" id="home-weather-trigger"><span data-icon="weather"></span>Какая погода?</button>
+                  <button type="button" data-prompt="найди в интернете "><span data-icon="globe"></span>Поиск в интернете</button>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <div class="home-details-trigger">
+            <button class="home-icon-button" id="chat-details-toggle" type="button" title="Панель ассистента" aria-label="Панель ассистента" aria-expanded="false" aria-controls="chat-details"><span data-icon="panel"></span></button>
+          </div>
+          <aside class="conversation-details" id="chat-details" aria-label="Панель ассистента" hidden>
+      <article class="clay-card agent-status-card" id="agent-status" data-state="offline">
+        <div class="card-header">
+          <h2 class="card-title">Статус ассистента</h2>
+          <span class="agent-indicator" aria-hidden="true"></span>
+        </div>
+        <div class="card-body">
+          <p class="agent-state-label" id="agent-connection-state" role="status">Ожидание запуска приложения</p>
+          <dl class="agent-details">
+            <div><dt>Режим</dt><dd id="agent-mode">Чат</dd></div>
+            <div><dt>Микрофон</dt><dd id="agent-microphone">Ожидание</dd></div>
+            <div class="full-row"><dt>Модель</dt><dd id="agent-provider">Только команды</dd></div>
+          </dl>
+        </div>
+      </article>
+            <div class="detail-shortcuts">
+              <button type="button" data-tab-target="desktop"><span data-icon="desktop"></span>Рабочий стол</button>
+              <button type="button" data-tab-target="voice"><span data-icon="wave"></span>Озвучка и микрофон</button>
+              <button type="button" data-tab-target="model"><span data-icon="model"></span>Персонаж</button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <section class="tab-pane" id="tab-desktop" aria-label="Рабочий стол">
+        <header class="page-heading">
+          <h1>Рабочий стол</h1>
+          <button type="button" class="clay-btn clay-btn-secondary clay-btn-sm" id="desktop-arrange" aria-pressed="false"><span data-icon="desktop"></span><span>Расположение</span></button>
+        </header>
+        <div class="desktop-grid" id="desktop-widgets" aria-label="Виджеты рабочего стола">
+          <article class="clay-card desktop-widget weather-widget" data-widget="weather">
+            <div class="card-header">
+              <div class="widget-title"><span class="widget-icon" data-icon="weather"></span><h2 class="card-title">Погода</h2></div>
+              <button class="home-icon-button" id="weather-refresh" type="button" title="Проверить погоду" aria-label="Проверить погоду" disabled><span data-icon="refresh"></span></button>
+            </div>
+            <div class="card-body">
+              <p class="weather-city" id="weather-city"></p>
+              <p class="weather-temperature" id="weather-temperature">—</p>
+              <p class="weather-description" id="weather-description" role="status">Нажмите «Проверить погоду».</p>
+            </div>
+          </article>
+        <article class="clay-card desktop-widget" data-widget="tasks">
+          <div class="card-header">
+            <h2 class="card-title">Задачи</h2>
+            <div class="tasks-tabs">
+              <button class="task-tab-btn active" type="button" data-task-tab="plans" aria-pressed="true">Планы</button>
+              <button class="task-tab-btn" type="button" data-task-tab="groceries" aria-pressed="false">Покупки</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="tasks-progress-summary">
+              <span id="tasks-progress-ratio">Нет задач</span>
+              <span class="font-mono" id="tasks-progress-pct">0%</span>
+            </div>
+            <div class="clay-progress-track" aria-hidden="true"><div class="clay-progress-fill" id="tasks-progress-bar" style="width: 0%"></div></div>
+            <div class="tasks-list" id="tasks-container"></div>
+            <form class="task-add-bar" id="task-add-form">
+              <label class="visually-hidden" for="new-task-input">Новая задача</label>
+              <input type="text" class="clay-input" id="new-task-input" placeholder="Новая задача" autocomplete="off">
+              <button class="clay-btn clay-btn-accent clay-btn-icon" type="submit" aria-label="Добавить задачу">+</button>
+            </form>
+          </div>
+        </article>
+        <article class="clay-card desktop-widget" data-widget="calendar">
+          <div class="card-header">
+            <div><h2 class="card-title">Календарь</h2><p class="card-subtitle" id="calendar-date-header"></p></div>
+            <button class="clay-btn clay-btn-secondary clay-btn-sm" id="btn-add-event" type="button">+ Событие</button>
+          </div>
+          <div class="card-body">
+            <div class="calendar-timeline" id="calendar-events-list"></div>
+            <form id="calendar-form" class="calendar-entry" hidden>
+              <label for="calendar-title" class="visually-hidden">Название события</label>
+              <input type="text" id="calendar-title" class="clay-input" placeholder="Название" maxlength="100" required>
+              <label for="calendar-time" class="visually-hidden">Время события</label>
+              <input type="time" id="calendar-time" class="clay-input" required>
+              <button type="submit" class="clay-btn clay-btn-accent clay-btn-sm">Добавить</button>
+            </form>
+          </div>
+        </article>
+        <article class="clay-card desktop-widget" data-widget="notes">
+          <div class="card-header">
+            <h2 class="card-title" id="sticky-note-title">Заметки</h2>
+            <div class="tasks-tabs">
+              <button class="task-tab-btn active" id="btn-note-tab-groceries" type="button" aria-pressed="true">Покупки</button>
+              <button class="task-tab-btn" id="btn-note-tab-ideas" type="button" aria-pressed="false">Идеи</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <label class="visually-hidden" for="sticky-note-content">Текст заметки</label>
+            <textarea class="clay-input notes-textarea" id="sticky-note-content" rows="4" placeholder="Запишите то, что хочется сохранить"></textarea>
+            <p class="telemetry-time" id="sticky-save-status" role="status"></p>
+          </div>
+        </article>
+          <article class="clay-card desktop-widget telemetry-card" data-widget="system">
+            <div class="card-header">
+              <div class="widget-title"><span class="widget-icon" data-icon="chip"></span><h2 class="card-title">Система</h2></div>
+              <span class="clay-pill" id="telemetry-live-pill">Ожидание</span>
+            </div>
+            <div class="card-body telemetry-bars">
+              <div class="telemetry-bar"><div><span>CPU</span><span id="cpu-val-text">—</span></div><span class="telemetry-track" aria-hidden="true"><span id="cpu-gauge-circle"></span></span></div>
+              <div class="telemetry-bar"><div><span>RAM</span><span id="ram-val-text">—</span></div><span class="telemetry-track" aria-hidden="true"><span id="ram-gauge-circle"></span></span></div>
+              <div class="telemetry-bar"><div><span>GPU</span><span id="gpu-val-text">—</span></div><span class="telemetry-track" aria-hidden="true"><span id="gpu-gauge-circle"></span></span></div>
+              <p class="telemetry-time" id="telemetry-updated-time">Ожидание показаний</p>
+            </div>
+          </article>
+          <article class="clay-card desktop-widget media-widget" data-widget="media">
+            <div class="card-header">
+              <div class="widget-title"><span class="widget-icon" data-icon="music"></span><h2 class="card-title">Медиаплеер</h2></div>
+              <span class="media-source">Windows</span>
+            </div>
+            <div class="card-body">
+              <div class="media-controls" role="group" aria-label="Пульт медиаплеера">
+                <button type="button" data-media="prev" title="Предыдущий трек" aria-label="Предыдущий трек" disabled><span data-icon="skipBack"></span></button>
+                <button type="button" data-media="toggle" title="Воспроизвести или приостановить" aria-label="Воспроизвести или приостановить" disabled><span data-icon="playPause"></span></button>
+                <button type="button" data-media="next" title="Следующий трек" aria-label="Следующий трек" disabled><span data-icon="skipNext"></span></button>
+              </div>
+              <p class="telemetry-time" id="media-feedback" role="status">Управление активным плеером</p>
+            </div>
+          </article>
+        </div>
+        <p id="desktop-feedback" class="form-feedback" role="status"></p>
+      </section>
+
+      <section class="tab-pane" id="tab-flows" aria-label="Команды">
+        <header class="page-heading">
+          <h1>Команды</h1>
+          <div class="inline-controls">
+            <button type="button" class="clay-btn" id="command-system" aria-haspopup="dialog" aria-controls="jarvis-commands"><span data-icon="desktop"></span>Управление Windows</button>
+            <button type="button" class="clay-btn clay-btn-secondary" id="command-presets" disabled><span data-icon="grid"></span>Готовые команды</button>
+            <button type="button" class="clay-btn clay-btn-accent" id="command-new" disabled><span data-icon="plus"></span>Новая команда</button>
+          </div>
+        </header>
+        <div class="command-workspace">
+          <aside class="commands-sidebar" aria-label="Список команд">
+            <header><h2>Мои команды <span class="subtle-count" id="command-count"></span></h2></header>
+            <label class="command-search"><span data-icon="search"></span><input id="command-search" class="clay-input" type="search" placeholder="Найти команду" aria-label="Найти команду"></label>
+            <div class="command-filters" role="group" aria-label="Фильтр команд">
+              <button type="button" data-filter="all" aria-pressed="true">Все</button>
+              <button type="button" data-filter="on" aria-pressed="false">Включены</button>
+              <button type="button" data-filter="off" aria-pressed="false">Выключены</button>
+            </div>
+            <p id="command-empty" role="status">Команды появятся после подключения.</p>
+            <button type="button" id="command-retry" class="studio-link" hidden>Загрузить снова</button>
+            <ul id="command-list" aria-label="Сохранённые команды"></ul>
+          </aside>
+          <div class="commands-editor">
+            <form id="command-form" novalidate>
+              <fieldset id="command-fields" disabled>
+                <header class="command-editor-header">
+                  <h2 id="command-heading">Новая команда</h2>
+                  <div>
+                    <label class="command-enabled"><input id="command-enabled" type="checkbox" role="switch" checked><span id="command-enabled-label">Включена</span></label>
+                    <button class="home-icon-button" id="command-copy" type="button" title="Создать копию" aria-label="Создать копию" hidden><span data-icon="copy"></span></button>
+                    <button class="home-icon-button command-remove" id="command-delete" type="button" title="Удалить команду" aria-label="Удалить команду" hidden><span data-icon="trash"></span></button>
+                  </div>
+                </header>
+                <div class="command-canvas">
+                  <div class="command-node">
+                    <label for="command-phrase">Фраза для запуска</label>
+                    <div class="command-phrase-wrap">
+                      <span data-icon="mic"></span>
+                      <input id="command-phrase" class="clay-input" maxlength="100" autocomplete="off" placeholder="Например, пора за работу" aria-describedby="command-phrase-error" required>
+                      <small id="command-length" aria-hidden="true"></small>
+                    </div>
+                    <p id="command-phrase-error" class="command-validation" hidden></p>
+                  </div>
+                  <div class="command-node">
+                    <label for="command-action" id="command-action-label">Действие</label>
+                    <div id="command-actions" role="radiogroup" aria-labelledby="command-action-label"></div>
+                    <select id="command-action" class="clay-select" aria-labelledby="command-action-label">
+                      <option value="steam">Открыть игру Steam</option>
+                      <option value="url">Открыть сайт</option>
+                      <option value="app">Запустить приложение</option>
+                      <option value="say">Произнести фразу</option>
+                    </select>
+                  </div>
+                  <div class="command-node">
+                    <label id="command-target-label" for="command-target">ID игры в Steam</label>
+                    <div class="command-argument">
+                      <input id="command-target" class="clay-input" maxlength="1024" placeholder="570" autocomplete="off" aria-describedby="command-target-error" required>
+                      <button class="clay-btn clay-btn-secondary" type="button" id="command-browse" aria-label="Выбрать программу" hidden><span data-icon="folder"></span>Обзор</button>
+                    </div>
+                    <p id="command-target-error" class="command-validation" hidden></p>
+                  </div>
+                </div>
+                <footer class="command-foot">
+                  <div class="command-feedback-line">
+                    <p id="command-feedback" class="form-feedback" role="status"></p>
+                    <button type="button" id="command-undo" class="studio-link" hidden>Вернуть</button>
+                  </div>
+                  <div class="inline-controls">
+                    <button type="button" id="command-discard" class="studio-link" hidden>Сбросить</button>
+                    <button class="clay-btn clay-btn-secondary" id="command-run" type="button" disabled><span data-icon="play"></span>Запустить</button>
+                    <button class="clay-btn clay-btn-accent" id="command-save" type="submit" title="Сохранить (Ctrl+S)">Сохранить</button>
+                  </div>
+                </footer>
+              </fieldset>
+            </form>
+          </div>
+        </div>
+        <dialog class="command-dialog" id="command-presets-dialog" aria-labelledby="command-presets-heading">
+          <form method="dialog">
+            <header>
+              <h2 id="command-presets-heading">Готовые команды</h2>
+              <button class="home-icon-button" aria-label="Закрыть"><span data-icon="close"></span></button>
+            </header>
+            <p>Выберите заготовку, измените фразу или действие и сохраните команду.</p>
+            <div id="command-presets-grid"></div>
+          </form>
+        </dialog>
+        <dialog class="command-dialog" id="command-confirm" aria-labelledby="command-confirm-heading">
+          <form method="dialog">
+            <h2 id="command-confirm-heading"></h2>
+            <p id="command-confirm-message"></p>
+            <div class="inline-controls">
+              <button class="clay-btn" value="cancel" autofocus>Отмена</button>
+              <button class="clay-btn clay-btn-accent" id="command-confirm-ok" value="ok"></button>
+            </div>
+          </form>
+        </dialog>
+        <dialog class="command-dialog" id="jarvis-commands" aria-labelledby="command-system-heading">
+          <form method="dialog">
+            <header>
+              <h2 id="command-system-heading">Управление Windows</h2>
+              <button class="home-icon-button" aria-label="Закрыть" autofocus><span data-icon="close"></span></button>
+            </header>
+            <p>Нажатие сразу выполняет действие на этом компьютере.</p>
+            <div class="system-actions">
+              <button class="clay-btn clay-btn-secondary btn-jarvis-cmd" type="button" data-cmd="volume_down" disabled><span data-icon="quieter"></span>Тише</button>
+              <button class="clay-btn clay-btn-secondary btn-jarvis-cmd" type="button" data-cmd="volume_up" disabled><span data-icon="louder"></span>Громче</button>
+              <button class="clay-btn clay-btn-secondary btn-jarvis-cmd" type="button" data-cmd="mute_volume" disabled><span data-icon="mute"></span>Переключить звук</button>
+              <button class="clay-btn clay-btn-secondary btn-jarvis-cmd" type="button" data-cmd="take_screenshot" disabled><span data-icon="desktop"></span>Снимок экрана</button>
+              <button class="clay-btn clay-btn-secondary btn-jarvis-cmd" type="button" data-cmd="open_calculator" disabled><span data-icon="grid"></span>Калькулятор</button>
+              <button class="clay-btn clay-btn-secondary btn-jarvis-cmd" type="button" data-cmd="task_manager" disabled><span data-icon="tasks"></span>Диспетчер задач</button>
+            </div>
+            <p class="form-feedback" id="jarvis-feedback" role="status"></p>
+          </form>
+        </dialog>
+      </section>
+
+      <section class="tab-pane" id="tab-workshop" aria-label="Мастерская">
+        <header class="page-heading">
+          <h1>Мастерская</h1>
+          <div class="inline-controls">
+            <a href="flow_editor.html?import=1" class="clay-btn clay-btn-secondary" id="workshop-import"><span data-icon="folder"></span>Импорт JSON</a>
+            <a href="flow_editor.html?new=1" class="clay-btn clay-btn-accent" id="new-flow"><span data-icon="plus"></span>Новый сценарий</a>
+          </div>
+        </header>
+        <section class="workshop-shelf" aria-labelledby="workshop-templates-title">
+          <header>
+            <h2 class="settings-card-title" id="workshop-templates-title">Шаблоны сценариев</h2>
+            <span>Откроются как копии</span>
+          </header>
+          <div class="scenario-cards-grid" id="workshop-templates"></div>
+        </section>
+        <section class="saved-flows" aria-labelledby="workshop-saved-title">
+          <header>
+            <h2 class="settings-card-title" id="workshop-saved-title">Мои сценарии <span class="subtle-count" id="workshop-count"></span></h2>
+            <div class="workshop-tools">
+              <a href="flow_editor.html" id="btn-open-canvas-editor" class="studio-link" hidden>Продолжить <span data-icon="arrow"></span></a>
+              <label class="command-search"><span data-icon="search"></span><input class="clay-input" id="workshop-search" type="search" aria-label="Поиск сценариев" placeholder="Найти сценарий"></label>
+              <select id="workshop-sort" class="clay-select" aria-label="Сортировка сценариев">
+                <option value="recent">Сначала новые</option>
+                <option value="name">По названию</option>
+                <option value="size">По числу узлов</option>
+              </select>
+            </div>
+          </header>
+          <p id="workshop-feedback" class="form-feedback" role="status" hidden></p>
+          <ul id="workshop-list" aria-label="Мои сценарии"></ul>
+          <div id="workshop-empty" role="status">
+            <span class="empty-flow-icon" data-icon="flow"></span>
+            <div><strong id="workshop-empty-title">Загрузка сценариев…</strong><p id="workshop-empty-note"></p></div>
+            <button type="button" class="studio-link" id="workshop-reset" hidden>Сбросить поиск</button>
+          </div>
+        </section>
+        <dialog class="command-dialog" id="workshop-dialog" aria-labelledby="workshop-dialog-title">
+          <form id="workshop-form" method="dialog">
+            <h2 id="workshop-dialog-title"></h2>
+            <p id="workshop-dialog-note"></p>
+            <input id="workshop-name" class="clay-input" type="text" autocomplete="off" aria-label="Название сценария" maxlength="90">
+            <p id="workshop-dialog-error" role="alert" hidden></p>
+            <div class="inline-controls">
+              <button class="clay-btn" id="workshop-cancel" type="button">Отмена</button>
+              <button class="clay-btn clay-btn-accent" id="workshop-confirm" type="submit"></button>
+            </div>
+          </form>
+        </dialog>
+      </section>
+      <section class="tab-pane" id="tab-model" aria-label="Модель">
+        <div class="settings-section-card model-layout">
+          <div class="model-preview">
+            <canvas id="model-preview-canvas" aria-label="Предпросмотр персонажа"></canvas>
+          </div>
+          <div class="model-details">
+            <h1 class="settings-card-title">Персонаж</h1>
+            <div class="avatar-pickers">
+            <label class="form-label" for="avatar-kind">Формат
+            <select class="clay-select" id="avatar-kind" disabled>
+              <option value="3d">3D · VRM</option>
+              <option value="2.5d">2.5D</option>
+              <option value="2d">2D · Астра</option>
+            </select></label>
+            <label class="form-label" for="avatar-model">Модель
+              <select class="clay-select" id="avatar-model" disabled></select>
+            </label>
+            </div>
+            <p class="settings-card-desc" id="model-preview-status" role="status">Загрузка предпросмотра…</p>
+            <p class="settings-card-desc" id="avatar-credit" hidden>Kujira · 上善无形, ZipZipPipe. Модель LivLiv. CC BY-NC-SA 4.0, только для некоммерческого использования.</p>
+            <div class="model-file-row">
+              <label class="clay-btn clay-btn-secondary clay-btn-sm model-file-picker">
+                <span data-icon="folder"></span><span>Добавить VRM или портрет</span>
+                <input type="file" id="avatar-file-input" accept=".vrm,image/png,image/jpeg,image/webp">
+              </label>
+              <button class="clay-btn clay-btn-ghost clay-btn-sm" id="btn-avatar-reset" type="button" hidden>Сбросить</button>
+            </div>
+            <p class="form-feedback" id="avatar-file-feedback" role="status"></p>
+            <p class="form-label">Эмоции и жесты</p>
+            <div class="inline-controls" id="model-preview-cues">
+              <button class="clay-btn clay-btn-secondary" type="button" data-emotion="happy" disabled>Радость</button>
+              <button class="clay-btn clay-btn-secondary" type="button" data-emotion="sad" disabled>Грусть</button>
+              <button class="clay-btn clay-btn-secondary" type="button" data-emotion="angry" disabled>Гнев</button>
+              <button class="clay-btn clay-btn-secondary" type="button" data-emotion="surprised" disabled>Удивление</button>
+              <button class="clay-btn clay-btn-secondary" type="button" data-emotion="neutral" disabled>Нейтральная</button>
+              <button class="clay-btn clay-btn-secondary" type="button" data-gesture="wave" disabled>Помахать</button>
+            </div>
+            <div class="model-overlay-section">
+              <label class="form-label" for="avatar-anchor">Поведение на рабочем столе</label>
+              <select class="clay-select" id="avatar-anchor">
+                <option value="free">Свободно поверх окон</option>
+                <option value="auto">Гулять и отдыхать</option>
+                <option value="walk">Ходить по рабочему столу</option>
+                <option value="taskbar">Стоять на панели задач</option>
+                <option value="taskbar_sit">Сидеть на панели задач</option>
+                <option value="window">Сидеть на активном окне</option>
+              </select>
+              <label class="avatar-scale form-label" for="avatar-scale">Размер
+                <input id="avatar-scale" type="range" min="35" max="120" step="5" value="100">
+                <output id="avatar-scale-value" for="avatar-scale">100%</output>
+              </label>
+              <p class="settings-card-desc">Нажмите на персонажа или погладьте его. Перетащите, чтобы переместить. Двойной щелчок открывает чат, правый — меню.</p>
+              <p class="settings-card-desc" id="avatar-hotkey-hint">Скрыть или показать аватара: Alt+Z (резерв: Alt+Shift+Z)</p>
+            </div>
+            <button class="clay-btn clay-btn-ghost model-overlay-button" id="btn-toggle-avatar" type="button" disabled>Показать или скрыть персонажа</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="tab-pane" id="tab-voice" aria-label="Голос">
+        <div class="studio-row studio-heading">
+          <h1>Голоса</h1>
+          <div class="source-switch" aria-label="Источник голоса" role="group">
+            <button type="button" data-voice-source="local" aria-pressed="true">На компьютере</button>
+            <button type="button" data-voice-source="fish" aria-pressed="false">Fish Audio</button>
+            <button type="button" data-voice-source="elevenlabs" aria-pressed="false">ElevenLabs</button>
+          </div>
+          <button type="button" id="voice-save" class="clay-btn clay-btn-accent" disabled>Сохранить</button>
+        </div>
+        <div class="studio-layout">
+          <article class="library-panel">
+            <div class="studio-row">
+              <h2 id="library-title">Локальные голоса</h2>
+              <button type="button" class="studio-link" id="voice-keys" hidden>Подключить ключ</button>
+            </div>
+            <form class="studio-row" id="fish-search" hidden>
+              <input class="clay-input" id="fish-query" type="search" maxlength="100" placeholder="Найти голос в Fish Audio" aria-label="Название голоса">
+              <label class="mine"><input id="fish-mine" type="checkbox"> Мои голоса</label>
+              <button class="clay-btn clay-btn-secondary" type="submit">Найти</button>
+            </form>
+            <div class="voice-grid" id="voice-grid"></div>
+            <div class="studio-row" id="fish-pager" hidden>
+              <button class="studio-link" id="fish-reset" type="button">К подборке</button>
+              <button class="studio-link" id="fish-prev" type="button">Назад</button>
+              <span id="fish-page"></span>
+              <button class="studio-link" id="fish-next" type="button">Дальше</button>
+            </div>
+            <p id="library-note"></p>
+            <form class="studio-row" id="manual-voice" hidden>
+              <input class="clay-input" id="manual-voice-id" aria-label="ID голоса" placeholder="ID голоса" maxlength="128" autocomplete="off" required>
+              <button type="submit" class="clay-btn clay-btn-secondary">Выбрать по ID</button>
+            </form>
+            <p class="form-feedback" role="status" id="library-status"></p>
+          </article>
+          <aside class="studio-aside">
+            <form id="voice-preview-form" class="clay-card">
+              <label for="voice-select">Голос ассистента</label>
+            <select class="clay-select" id="voice-select" disabled>
+              <option value="auto">Автоматически</option>
+              <optgroup label="Локально · Silero">
+                <option value="xenia" selected>Ксения (Xenia)</option>
+                <option value="baya">Бая (Baya)</option>
+                <option value="kseniya">Ксения (Kseniya)</option>
+                <option value="aidar">Айдар (Aidar)</option>
+                <option value="eugene">Евгений (Eugene)</option>
+              </optgroup>
+              <optgroup label="Резерв Edge · отключён" disabled>
+                <option value="ru-RU-SvetlanaNeural">Светлана · Edge</option>
+                <option value="ru-RU-DmitryNeural">Дмитрий · Edge</option>
+              </optgroup>
+            </select>
+              <label for="tts-test-input">Фраза для проверки</label>
+              <textarea class="clay-input" id="tts-test-input" rows="2" maxlength="500" required>Привет, я Астра.</textarea>
+              <button class="clay-btn clay-btn-secondary" id="btn-test-tts-speak" type="submit" disabled><span data-icon="play"></span>Прослушать</button>
+              <p class="form-feedback" id="voice-preview-status" role="status"></p>
+            </form>
+          <div class="clay-card stt-settings">
+            <div class="studio-row">
+              <h2 class="form-label">Микрофон</h2>
+              <button class="home-icon-button" type="button" data-settings-target="pf-microphone" title="Настройки микрофона" aria-label="Настройки микрофона"><span data-icon="settings"></span></button>
+            </div>
+            <p id="voice-mic-device">Устройство по умолчанию</p>
+            <div class="mic-readout" id="voice-mic-readout">
+              <span class="mic-meter" role="meter" aria-label="Уровень микрофона" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></span>
+              <p class="settings-card-desc" id="voice-stt-state" role="status">Ожидание запуска приложения</p>
+            </div>
+            <p id="voice-wake-hint" hidden></p>
+            <button class="clay-btn clay-btn-secondary" type="button" id="stt-toggle" aria-pressed="false" disabled>Включить микрофон</button>
+            <p class="form-feedback" id="voice-stt-feedback" role="status"></p>
+          </div>
+
+          </aside>
+        </div>
+        <dialog id="voice-dialog" aria-labelledby="access-title">
+          <form id="access-form">
+            <div class="studio-row"><h2 id="access-title"></h2><button class="studio-link" type="button" id="access-close" aria-label="Закрыть">✕</button></div>
+            <p id="access-info"></p>
+            <label for="voice-key">Личный API-ключ</label>
+            <input class="clay-input" type="password" id="voice-key" autocomplete="new-password" maxlength="1024" spellcheck="false">
+            <label class="consent"><input id="voice-enabled" type="checkbox"> Разрешить облачную озвучку и поиск</label>
+            <p class="form-feedback" id="access-feedback" role="alert"></p>
+            <div class="studio-row">
+              <button class="studio-link" type="button" id="voice-forget">Удалить ключ</button>
+              <button class="clay-btn clay-btn-accent" type="submit" id="access-save">Сохранить</button>
+            </div>
+          </form>
+        </dialog>
+      </section>
+
+      <section class="tab-pane" id="tab-ai" aria-label="ИИ">
+        <header class="page-heading">
+          <h1>Искусственный интеллект</h1>
+          <button id="ai-save" type="button" class="clay-btn clay-btn-accent" disabled>Сохранить режим</button>
+        </header>
+        <div class="ai-grid">
+          <article class="settings-section-card ai-modes">
+            <h2 class="settings-card-title">Режим ответа</h2>
+            <label class="visually-hidden" for="ai-mode">Режим ответа</label>
+            <select class="clay-select" id="ai-mode" disabled hidden>
+              <option value="chat">Чат</option>
+              <option value="task">Задачи</option>
+              <option value="code">Код</option>
+              <option value="game">Игра</option>
+            </select>
+            <div class="mode-choices" role="group" aria-label="Выбор режима ответа">
+              <button type="button" data-mode="chat" aria-pressed="true" disabled>
+                <span data-icon="chat"></span><span><strong>Чат</strong><small>Разговор, вопросы и идеи</small></span><span data-icon="check"></span>
+              </button>
+              <button type="button" data-mode="task" aria-pressed="false" disabled>
+                <span data-icon="tasks"></span><span><strong>Задачи</strong><small>Подробный план по шагам</small></span><span data-icon="check"></span>
+              </button>
+              <button type="button" data-mode="code" aria-pressed="false" disabled>
+                <span data-icon="code"></span><span><strong>Код</strong><small>Примеры, решения и проверка кода</small></span><span data-icon="check"></span>
+              </button>
+              <button type="button" data-mode="game" aria-pressed="false" disabled>
+                <span data-icon="game"></span><span><strong>Игра</strong><small>Короткие подсказки без спойлеров</small></span><span data-icon="check"></span>
+              </button>
+            </div>
+            <p id="ai-mode-feedback" class="form-feedback" role="status"></p>
+          </article>
+          <article class="settings-section-card ai-provider">
+            <div class="ai-provider-heading">
+              <span data-icon="cloud"></span>
+              <h2 class="settings-card-title">Модель чата</h2>
+            </div>
+            <strong id="ai-provider-name">Только команды</strong>
+            <p id="ai-provider-hint">Подключите облачную модель, чтобы общаться с ассистентом.</p>
+            <button class="clay-btn clay-btn-secondary" type="button" data-settings-target="pf-ai">Настроить модель <span data-icon="external"></span></button>
+            <div class="ai-connection"><span>Связь с приложением</span><p id="ai-connection-state" role="status">Ожидание запуска</p></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="tab-pane" id="tab-settings" aria-label="Настройки">
+        <header class="page-heading"><h1>Настройки</h1></header>
+        <div class="settings-workspace">
+          <aside class="settings-sidebar">
+            <nav id="settings-pages" aria-label="Настройки профиля">
+              <button type="button" data-section="settings-form" aria-current="page"><span data-icon="palette"></span>Оформление</button>
+            </nav>
+            <nav class="settings-shortcuts" aria-label="Настройки ассистента">
+              <button type="button" data-tab-target="ai"><span data-icon="spark"></span>ИИ и режим ответа<span data-icon="external"></span></button>
+              <button type="button" data-tab-target="voice"><span data-icon="wave"></span>Голоса<span data-icon="external"></span></button>
+              <button type="button" data-tab-target="model"><span data-icon="model"></span>Персонаж<span data-icon="external"></span></button>
+            </nav>
+          </aside>
+          <div class="settings-content">
+            <form class="settings-section-card control-card" id="settings-form">
+              <h2 class="settings-card-title">Тема интерфейса</h2>
+              <div class="form-group">
+                <label class="visually-hidden" for="theme-select">Оформление</label>
+                <select class="clay-select" id="theme-select" disabled>
+                  <option value="obsidian">Обсидиан</option>
+                  <option value="titan">Титан</option>
+                  <option value="ember">Уголь и жар</option>
+                  <option value="steel">Сталь</option>
+                  <option value="aurora">Аврора</option>
+                  <option value="pearl">Жемчуг</option>
+                </select>
+                <div id="theme-choices" role="group" aria-label="Палитры"></div>
+              </div>
+              <div class="inline-controls">
+                <button class="clay-btn clay-btn-accent" id="save-settings" type="submit" disabled>Сохранить настройки</button>
+                <button class="clay-btn clay-btn-ghost" id="discard-settings" type="button" disabled>Отменить изменения</button>
+              </div>
+              <p class="form-feedback" id="settings-feedback" role="status">Ожидание запуска приложения</p>
+            </form>
+            <div id="preferences"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="astra-utility">
+      <button type="button" class="utility-profile" data-tab-target="settings"><span data-icon="profile"></span><span id="home-profile-name">Профиль</span></button>
+      <nav class="utility-capsule" aria-label="Управление ассистентом">
+        <button class="nav-tab-btn" type="button" data-tab="ai" aria-controls="tab-ai"><span data-icon="spark"></span>ИИ</button>
+        <button class="status-pill-btn" id="pill-stt-toggle" type="button" aria-pressed="false" title="Офлайн-распознавание речи" disabled>
+          <span class="titlebar-audio-wave" id="titlebar-audio-wave" aria-hidden="true">
+            <span class="wave-bar bar-1"></span><span class="wave-bar bar-2"></span><span class="wave-bar bar-3"></span><span class="wave-bar bar-4"></span><span class="wave-bar bar-5"></span>
+          </span>
+          <span id="stt-status-text">Микрофон</span>
+        </button>
+        <button class="nav-tab-btn" type="button" data-tab="voice" aria-controls="tab-voice"><span data-icon="wave"></span>Голос</button>
+        <button class="nav-tab-btn" type="button" data-tab="model" aria-controls="tab-model"><span data-icon="model"></span>Персонаж</button>
+      </nav>
+      <div class="utility-status">
+        <div class="status-pill-btn" id="pill-ai-status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="titlebar-connection-label">Ожидание запуска</span>
+        </div>
+        <button class="status-pill-btn" id="pill-clickthrough-toggle" type="button" aria-pressed="false" disabled>
+          Сквозной клик
+        </button>
+      </div>
+    </footer>
+    <div class="toast-container" id="toast-container" aria-live="polite"></div>
+  </div>
+  <script type="module" src="dashboard.js"></script>
+</body>
+</html>

@@ -1,0 +1,118 @@
+# -*- mode: python ; coding: utf-8 -*-
+
+import hashlib
+from importlib.util import find_spec
+from pathlib import Path
+import sys
+
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+
+root = Path(SPECPATH).resolve()
+release = root / "core" / "target" / "release"
+dll, pyd = (release / name for name in ("astra_core.dll", "astra_core.pyd"))
+if sys.version_info[:2] != (3, 13) or sys.maxsize <= 2**32:
+    raise RuntimeError("Astra requires 64-bit CPython 3.13")
+if hashlib.sha256(dll.read_bytes()).digest() != hashlib.sha256(pyd.read_bytes()).digest():
+    raise RuntimeError("Mismatched native libraries. Run scripts/build_streaming.ps1")
+sys.path.insert(0, str(release))
+import astra_core
+
+if Path(astra_core.__file__).resolve() != pyd or getattr(astra_core, "API_VERSION", None) != 1:
+    raise RuntimeError("Expected the release build of astra_core API v1")
+
+ort = Path(find_spec("onnxruntime").origin).parent / "capi" / "onnxruntime.dll"
+vad = root / "resources" / "silero" / "silero_vad.onnx"
+if not ort.is_file() or not vad.is_file():
+    raise FileNotFoundError("Missing onnxruntime/capi/onnxruntime.dll or resources/silero/silero_vad.onnx")
+if not any((root / "resources" / "models" / name).is_file() for name in ("v5_6_ru.pt", "v5_ru.pt")):
+    print("No Silero TTS model bundled. Set ASTRA_SILERO_MODEL at runtime.")
+a = Analysis(
+    [str(root / "run_astra.py")],
+    pathex=[str(root.parent), str(release)],
+    binaries=[(str(dll), "."), (str(pyd), "."), (str(ort), "onnxruntime/capi")]
+             + collect_dynamic_libs("vosk"),
+    # Ship speech assets only. Language models are served by the chosen cloud provider.
+    datas=[(str(root / "ui"), "ui")]
+          + [(str(p), "resources/" + p.name) for p in (root / "resources").iterdir()
+             if p.is_dir() and p.name != "models"]
+          + [(str(p), "resources/models") for p in (root / "resources/models").glob("v5*ru.pt")]
+          + collect_data_files("imageio_ffmpeg", includes=["binaries/*.exe"]),
+    hiddenimports=[
+        'astra_assistant',
+        'astra_assistant.app',
+        'astra_assistant.app.main',
+        'astra_assistant.app.config',
+        'astra_assistant.app.bridge',
+        'astra_assistant.app.core_ffi',
+        'astra_assistant.app.flow_engine',
+        'astra_assistant.app.window_manager',
+        'astra_assistant.app.contracts',
+        'astra_assistant.app.pipeline',
+        'astra_assistant.app.providers',
+        'astra_assistant.app.runtime',
+        'astra_assistant.app.inference',
+        'astra_assistant.app.portable_core',
+        'astra_assistant.app.voice_access',
+        'astra_assistant.app.providers.fish_audio',
+        'astra_assistant.app.providers.elevenlabs_ws',
+        'msgpack',
+        'win32crypt',
+        'astra_core',
+        'vosk',
+        'aiohttp',
+        'imageio_ffmpeg',
+        'torch',
+        'torch.package',
+        'websockets',
+        'pycaw.pycaw',
+        'sounddevice',
+        'comtypes',
+        'webview',
+        'webview.platforms',
+        'webview.platforms.winforms',
+        'webview.platforms.edgechromium',
+        'clr_loader',
+        'pythonnet',
+        'edge_tts',
+        'psutil',
+        'requests',
+        'cffi',
+    ],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=['pyttsx3'],
+    noarchive=False,
+    optimize=0,
+)
+# User-provided personal avatar is local-only.
+a.datas = [item for item in a.datas if Path(item[0]).name.casefold() != "white_haired_girl.vrm"]
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name='AstraStandalone',
+    icon=str(root / "resources" / "icons" / "astra-v2.ico"),
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name='AstraStandalone',
+)

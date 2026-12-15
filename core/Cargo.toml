@@ -1,0 +1,57 @@
+[package]
+name = "astra_core"
+version = "0.2.0"
+edition = "2021"
+
+[lib]
+name = "astra_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.20", features = ["abi3-py38", "extension-module"] }
+sysinfo = "0.30"
+cpal = "0.15"
+windows = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_System_SystemInformation",
+    "Win32_System_Performance",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Foundation",
+    "Media_Control",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+libloading = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+arc-swap = "1.7"
+ringbuf = "0.4"
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
+tokio-tungstenite = "0.24"
+futures-util = { version = "0.3", features = ["sink"] }
+rustpotter = { version = "3.0.2", default-features = false }
+# candle-core 0.2 uses rand 0.8's Distribution impl for f16/bf16.
+half = "=2.4.1"
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

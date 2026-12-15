@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import test from 'node:test';
+import { edge, openEdge, until } from './dashboard_edge.mjs';
+
+const options = { skip: !existsSync(edge), timeout: 60000 };
+const shots = process.env.ASTRA_TEST_SHOTS_DIR;
+
+function fixture() {
+  const rows = [
+    { phrase: 'Пора за работу', action: 'say', target: 'Давай начнём с самого важного.', enabled: true },
+    { phrase: 'Открой почту', action: 'url', target: 'https://example.org/mail', enabled: true },
+    { phrase: 'Хочу играть', action: 'steam', target: '570', enabled: false },
+    { phrase: 'Запусти редактор', action: 'app', target: 'C:\\Мои программы\\Редактор.exe', enabled: true },
+  ];
+  window.qa = { runs: [], saves: [], flows: [], fail: false };
+  window.pywebview = { api: {
+    get_settings: async () => ({ theme: localStorage.getItem('astra_saved_theme') || 'obsidian', mode: 'chat', voice: 'xenia' }),
+    get_profile: async () => ({ name: '', city: '', persona: '', provider: 'none', model: '', volume: 100,
+      microphone: '', wake_name: 'Астра', wake_only: true, memory: false, web: false, auto_city: false,
+      offline: true, native: false, keys: {}, mcp_url: '', mcp_tools: '', folder: '' }),
+    get_audio_input_state: async () => ({ available: false, running: false, devices: [], selected: '', active: '', error: '' }),
+    get_offline_stt_state: async () => ({ available: false, running: false, error: '' }),
+    get_click_through: async () => false,
+    get_commands: async () => JSON.parse(localStorage.getItem('qa-rows') || 'null') ?? rows,
+    choose_command_file: async () => 'C:\\Мои программы\\Редактор.exe',
+    save_commands: async (next) => {
+      if (qa.fail) return { error: 'Нет места на диске' };
+      localStorage.setItem('qa-rows', JSON.stringify(next));
+      qa.saves.push(next);
+      return { ok: true };
+    },
+    run_command: async (phrase) => { qa.runs.push(phrase); return { ok: true }; },
+    execute_flow: async (payload) => { qa.flows.push(payload); return { success: false, error: 'Тестовый отказ', executed_nodes: [], log: [] }; },
+  } };
+  window.el = id => document.getElementById(id);
+  window.fill = (id, value) => {
+    el(id).value = value;
+    el(id).dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  window.overflow = selector => [...document.querySelectorAll(selector)].filter(node =>
+    node.clientWidth && node.scrollWidth > node.clientWidth + 2).map(node => node.id || node.className);
+}
+
+async function dashboard(t, name) {
+  const browser = await openEdge(t, fixture, shots);
+  await browser.setViewport(1080, 720);
+  await browser.navigate('dashboard/dashboard.html?tab=' + name);
+  await until(() => browser.evaluate('document.querySelector(".tab-pane.active")?.id === "tab-' + name + '"'), name);
+  return browser;
+}
+
+function assertClean(events, origin) {
+  assert.deepEqual(events.filter(e => e.method === 'Runtime.exceptionThrown').map(e => e.params.exceptionDetails.exception?.description), []);
+  const http = events.filter(e => e.method === 'Network.requestWillBeSent').map(e => e.params.request.url);
+  assert.deepEqual(http.filter(url => /^https?:/.test(url) && !url.startsWith(origin + '/')), []);
+}
+
+test('Commands · viewport, drafts, validation, save, run consent, delete, undo and reload', options, async t => {
+  const { command, events, origin, evaluate: read, setViewport, navigate, shot, click, content } = await dashboard(t, 'flows');
+  const count = n => until(() => read('el("command-list").children.length === ' + n), n + ' commands');
+  await count(4);
+  for (const [w, h, scale] of [[1080, 720, 1], [940, 620, 1], [819, 512, 1.25], [680, 600, 1], [480, 720, 1]]) {
+    await setViewport(w, h, scale);
+    assert.deepEqual(await read('overflow("#tab-flows, .command-workspace, .command-editor-header, .command-canvas, .command-foot, .command-item, #command-actions")'), [], 'Command layout at ' + w);
+    if (w >= 819) assert.equal(await read('el("command-save").getBoundingClientRect().bottom <= document.querySelector(".astra-utility").getBoundingClientRect().top'), true, 'Save button visible at ' + w);
+    if (w === 1080 || w === 819) await shot('commands-' + w);
+  }
+  await setViewport(1080, 720);
+  await click('#command-system');
+  assert.ok(await read('el("jarvis-commands").open && document.querySelectorAll(".btn-jarvis-cmd:disabled").length === 6'));
+  await click('#jarvis-commands header button');
+  assert.ok(await read('!el("jarvis-commands").open'));
+  assert.equal(await read('el("command-target").tagName'), 'TEXTAREA');
+  await click('[data-filter=off]');
+  await count(1);
+  await click('[data-command-index="2"]');
+  assert.equal(await read('el("command-run").disabled'), true);
+  await click('[data-filter=all]');
+  await click('[data-command-index="0"]');
+  await click('#command-copy');
+  assert.ok(await read('el("command-phrase").value.endsWith("копия") && el("command-run").disabled'));
+  await read('fill("command-phrase", "  ПОРА  за работу! ")');
+  await click('#command-save');
+  assert.match(await content('#command-phrase-error'), /используется/);
+  await read('fill("command-phrase", "Вечерний отчёт"); fill("command-target", "Первая строка\\nВторая строка")');
+  await click('#command-actions input[value=url]');
+  await read('fill("command-target", "https://user@example.org")');
+  await click('#command-save');
+  assert.equal(await read('el("command-target").getAttribute("aria-invalid")'), 'true');
+  assert.deepEqual(await read('qa.saves'), []);
+  await click('#command-actions input[value=app]');
+  await click('#command-browse');
+  assert.match(await read('el("command-target").value'), /Редактор\.exe/);
+  await click('#command-actions input[value=say]');
+  assert.equal(await read('el("command-target").value'), 'Первая строка\nВторая строка');
+  await click('[data-tab=workshop]');
+  await click('#new-flow');
+  assert.ok(await read('el("command-confirm").open && el("command-confirm-ok").getBoundingClientRect().width > 0'));
+  await click('#command-confirm button[value=cancel]');
+  await click('[data-tab=flows]');
+  await read('qa.fail = true');
+  await click('#command-save');
+  assert.match(await content('#command-feedback'), /Нет места/);
+  assert.ok(await read('el("command-run").disabled && el("command-phrase").value === "Вечерний отчёт"'));
+  await read('qa.fail = false');
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyS', key: 's', modifiers: 2 });
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyS', key: 's', modifiers: 2 });
+  await count(5);
+  assert.equal(await read('el("command-run").disabled'), false, 'Saved command can be run');
+  await click('#command-run');
+  assert.ok(await read('el("command-confirm").open && el("command-confirm-ok").value === "ok"'));
+  assert.deepEqual(await read('qa.runs'), []);
+  await click('#command-confirm-ok');
+  assert.deepEqual(await read('qa.runs'), ['Вечерний отчёт']);
+  await read('fill("command-search", "ОТЧЕТ")');
+  await count(1);
+  await click('#command-delete');
+  assert.equal(await read('qa.saves.length'), 1);
+  await click('#command-confirm-ok');
+  await count(4);
+  await click('#command-undo');
+  await count(5);
+  await navigate('dashboard/dashboard.html?tab=flows&reload=1');
+  await count(5);
+  await click('[data-command-index="4"]');
+  assert.equal(await read('el("command-target").value'), 'Первая строка\nВторая строка');
+  await read('document.documentElement.dataset.theme="pearl"');
+  await click('[data-command-index="3"]');
+  await shot('commands-pearl');
+  assertClean(events, origin);
+});
+
+test('Workshop · templates, lists, safe edits, recovery and import directly into editor', options, async t => {
+  const { events, origin, evaluate: read, setViewport, navigate, shot, click, content } = await dashboard(t, 'workshop');
+  const rows = () => read('[...el("workshop-list").querySelectorAll("strong")].map(n => n.textContent)');
+  const store = 'JSON.parse(localStorage.getItem("astra_flows_v1"))';
+  assert.equal(await read('el("workshop-templates").children.length'), 3);
+  assert.match(await content('#workshop-empty-title'), /ваши сценарии/);
+  await shot('workshop-empty');
+  await read('(async () => { const { openPreset } = await import("./flow_graph.mjs"); ' +
+    'const { storeFlow } = await import("./flow_store.mjs"); ' +
+    'for(const [id, name] of [["scenario_morning", "Утро"], ["flow_work_mode", "Работа"], ["flow_guard", "Вечерний отчёт"]]) ' +
+    'storeFlow({...openPreset(id), name}); window.dispatchEvent(new StorageEvent("storage", { key: "astra_flows_v1" })); })()');
+  assert.equal((await rows()).length, 3);
+  for (const [width, height, scale] of [[1080,720,1], [940,620,1], [819,512,1.25], [680,600,1], [480,720,1]]) {
+    await setViewport(width, height, scale);
+    assert.deepEqual(await read('overflow("#tab-workshop, .saved-flows, .scenario-card, .scenario-title, .workshop-tools, #workshop-list, #workshop-list li")'), [], 'Workshop layout at ' + width);
+    if (width === 1080 || width === 819) await shot('workshop-' + width);
+  }
+  await setViewport(1080, 720);
+  await read('el("workshop-sort").value = "size"; el("workshop-sort").dispatchEvent(new Event("change"))');
+  assert.deepEqual(await rows(), ['Вечерний отчёт', 'Работа', 'Утро']);
+  await read('fill("workshop-search", "отчет")');
+  assert.deepEqual(await rows(), ['Вечерний отчёт']);
+  await read('fill("workshop-search", "ничего")');
+  assert.deepEqual(await rows(), []);
+  await click('#workshop-reset');
+  await click('#workshop-list [data-action=copy]');
+  assert.equal((await rows()).length, 4);
+  assert.match((await rows())[0], /копия/);
+  await click('#workshop-list [data-action=rename]');
+  await read('fill("workshop-name", "   ")');
+  await click('#workshop-confirm');
+  assert.ok(await read('el("workshop-dialog").open && !el("workshop-dialog-error").hidden'));
+  await read('fill("workshop-name", "<img src=x onerror=alert(1)>")');
+  await click('#workshop-confirm');
+  assert.equal((await rows())[0], '<img src=x onerror=alert(1)>');
+  assert.equal(await read('el("workshop-list").querySelector("img")'), null);
+  await click('#workshop-list [data-action=delete]');
+  await click('#workshop-cancel');
+  assert.equal((await rows()).length, 4);
+  await click('#workshop-list [data-action=delete]');
+  await click('#workshop-confirm');
+  assert.equal((await rows()).length, 3);
+  await read('document.documentElement.dataset.theme="pearl"');
+  await shot('workshop-pearl');
+  await read('window.good = localStorage.getItem("astra_flows_v1"); localStorage.setItem("astra_flows_v1","{bad"); ' +
+    'window.dispatchEvent(new StorageEvent("storage", { key: "astra_flows_v1" }))');
+  assert.match(await content('#workshop-empty-title'), /Не удалось/);
+  assert.equal(await read('localStorage.getItem("astra_flows_v1")'), '{bad');
+  await read('localStorage.setItem("astra_flows_v1", good)');
+  await click('#workshop-reset');
+  assert.equal((await rows()).length, 3);
+  await click('#workshop-import');
+  await until(() => read('el("import-modal")?.open').catch(() => false), 'Import modal');
+  await read('fill("import-json-textarea", JSON.stringify({name:"Новый",nodes:[{id:"q",type:"action",action:"launch_app",params:{path:"calc.exe",arguments:["x"]}}],edges:[]}))');
+  await click('#btn-confirm-import');
+  assert.ok(await read('!el("flow-import-error").hidden && el("import-modal").open'));
+  assert.equal(await read(store + '.flows.length'), 3);
+  await read('fill("import-json-textarea", JSON.stringify({name:"Новый",nodes:[{id:"q",type:"action",action:"delay",params:{milliseconds:80}}],edges:[]}))');
+  await click('#btn-confirm-import');
+  assert.ok(await read('!el("import-modal").open'));
+  assert.equal(await read(store + '.flows.length'), 4);
+  assert.deepEqual(await read('qa.flows'), []);
+  await navigate('dashboard/dashboard.html?tab=workshop');
+  assert.equal((await rows())[0], 'Новый');
+  assertClean(events, origin);
+});
+
+test('Editor · keep typing through autosave, switch immediately and refuse a lossy switch', options, async t => {
+  const { events, origin, evaluate: read, setViewport, navigate, click, content, shot } = await openEdge(t, fixture, shots);
+  await setViewport(940, 620);
+  await navigate('dashboard/flow_editor.html?new=1');
+  await click('.palette-item[data-node-key=speak]');
+  const text = 'document.querySelector("#flow-inspector [data-param-key=text]")';
+  const edit = value => read(text + '.value = ' + JSON.stringify(value) + '; ' + text + '.dispatchEvent(new Event("input"))');
+  const library = 'JSON.parse(localStorage.getItem("astra_flows_v1")).flows';
+  await edit('Первая часть');
+  await until(async () => (await content('#flow-save-state')) === 'Сохранено', 'first autosave');
+  await edit('Первая часть и продолжение');
+  await until(async () => (await content('#flow-save-state')) === 'Сохранено', 'second autosave');
+  assert.equal(await read(library + '[0].nodes[0].params.text'), 'Первая часть и продолжение');
+  await shot('editor-inspector');
+  await read('fill("flow-name-input", "Смена без паузы"); el("btn-new-flow").click()');
+  assert.equal(await read(library + '[0].name'), 'Смена без паузы');
+  assert.equal(await read('flowEditor.getState().nodes.length'), 0);
+  await read('window.originalSet = Storage.prototype.setItem; Storage.prototype.setItem = () => {throw new Error("quota")}; ' +
+    'fill("flow-name-input", "Не терять"); el("btn-new-flow").click()');
+  assert.equal(await read('flowEditor.getState().name'), 'Не терять');
+  assert.match(await content('#flow-save-state'), /Ошибка/);
+  await read('Storage.prototype.setItem = window.originalSet; el("btn-new-flow").click()');
+  assert.equal(await read(library + '[1].name'), 'Не терять');
+  assertClean(events, origin);
+});
+
+test('Editor · simulate locally, confirm a single run, identify failures and show notifications', options, async t => {
+  const { events, origin, evaluate: read, setViewport, navigate, click, content, shot } = await openEdge(t, fixture, shots);
+  await setViewport(1080, 720);
+  await navigate('dashboard/flow_editor.html?flow=flow_work_mode');
+  await until(() => read('window.flowEditor && !el("btn-execute-flow").disabled'), 'flow controls');
+  await click('#btn-confirm-run');
+  await click('#btn-run-flow');
+  await click('#btn-execute-flow');
+  assert.ok(await read('el("flow-run-modal").open'));
+  await click('#flow-run-modal form button');
+  assert.deepEqual(await read('qa.flows'), []);
+  await read('pywebview.api.execute_flow = async payload => {' +
+    'qa.flows.push(payload); return {success:false, error:"Проверка отказа", executed_nodes:["start","running","greeting"],' +
+    'failed_node:"greeting",failed_nodes:["greeting"],notifications:[{title:"Проверка",message:"<b>текст</b>"}]}; }');
+  await click('#btn-execute-flow');
+  await click('#btn-confirm-run');
+  await until(() => read('qa.flows.length === 1 && !el("btn-execute-flow").disabled'), 'completed mocked flow');
+  assert.equal(await read('document.querySelector(".flow-node[data-failed=true]")?.dataset.nodeId'), 'greeting');
+  assert.equal(await read('document.querySelector(".flow-node[data-failed=true]")?.dataset.visited'), 'false');
+  assert.match(await content('#console-logs-container'), /Проверка отказа/);
+  assert.match(await content('#console-logs-container'), /<b>текст<\/b>/);
+  assert.equal(await read('document.querySelector("#console-logs-container b")'), null);
+  await shot('editor-failed');
+  await click('#btn-run-flow');
+  assert.equal(await read('document.querySelector(".flow-node[data-failed=true]")'), null);
+  assert.equal(await read('qa.flows.length'), 1);
+  assertClean(events, origin);
+});
+
+test('Editor · responsive controls and fit', options, async t => {
+  const { events, origin, evaluate: read, setViewport, navigate, click, shot } = await openEdge(t, fixture, shots);
+  await setViewport(1080, 720);
+  await navigate('dashboard/flow_editor.html?flow=flow_work_mode');
+  const overflow = {};
+  for (const [w, h, scale] of [[1080,720,1], [940,620,1], [819,512,1.25], [680,600,1], [480,720,1]]) {
+    await setViewport(w, h, scale);
+    const inBounds = '(() => {const v=el("canvas-viewport").getBoundingClientRect(); return [...document.querySelectorAll(".flow-node")].every(node=>{const b=node.getBoundingClientRect();return b.left>=v.left && b.top>=v.top && b.bottom<=v.bottom && b.right<=v.right})})()';
+    await until(() => read(inBounds), 'Automatic fit at ' + w, 2500);
+    assert.equal(await read('el("flow-library").hidden'), w <= 680);
+    assert.ok(await read('el("flow-simulation-branch").clientWidth > 100'));
+    if (w !== 940) await shot('editor-' + w);
+    const bad = await read('overflow(".flow-top-toolbar, .flow-header-actions, .flow-name, .flow-canvas-tools, .flow-canvas-actions, .flow-zoom, .flow-console-header, .flow-identity, .flow-sidebar-top, .flow-segments")');
+    if (bad.length) overflow[w] = bad;
+  }
+  assert.deepEqual(overflow, {});
+  await click('#btn-toggle-library');
+  await click('.palette-item[data-node-key=speak]');
+  assert.equal(await read('el("flow-library").hidden && !el("flow-inspector").hidden'), true);
+  await click('#btn-zoom-in');
+  const zoom = await read('el("zoom-level-text").textContent');
+  await click('#btn-close-inspector');
+  await setViewport(1080, 720);
+  assert.equal(await read('el("zoom-level-text").textContent'), zoom, 'Manual zoom is retained');
+  await click('#btn-center-view');
+  for (const key of ['notification', 'launch_app', 'delay']) await click('.palette-item[data-node-key=' + key + ']');
+  assert.ok(await read('(() => {const nodes=flowEditor.getState().nodes; return nodes.every((node,i)=>nodes.slice(i+1).every(next=>Math.abs(node.position.x-next.position.x)>=208 || Math.abs(node.position.y-next.position.y)>=96))})()'));
+  assertClean(events, origin);
+});

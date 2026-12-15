@@ -1,0 +1,702 @@
+//! WASAPI via CPAL. Only fixed-size blocks and atomics cross the audio callbacks.
+use crate::ws_hub;
+use cpal::{
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+    FromSample, Sample, SampleFormat, SizedSample,
+};
+use crossbeam_channel::{bounded, Receiver, Sender};
+use ort::{session::Session, value::Tensor};
+use parking_lot::Mutex;
+use ringbuf::{
+    traits::{Consumer, Producer, Split},
+    HeapCons, HeapProd, HeapRb,
+};
+use rustpotter::{Rustpotter, RustpotterConfig};
+use serde_json::json;
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*},
+        Arc,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, String>;
+fn err(e: impl ToString) -> String {
+    e.to_string()
+}
+const RATE: usize = 16000;
+const PRE: usize = RATE * 3 / 10;
+const WINDOW: usize = 512;
+const END_WINDOWS: usize = 5;
+const BLOCK: usize = 1920; // 10 ms at up to 192 kHz
+static LEVEL: AtomicU32 = AtomicU32::new(0);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static OUTPUT_RMS: AtomicU32 = AtomicU32::new(0);
+static DUCK: AtomicBool = AtomicBool::new(false);
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+static SPEAKING: AtomicU64 = AtomicU64::new(0);
+static ERROR: Mutex<String> = Mutex::new(String::new());
+static CAPTURE: Mutex<Option<Worker>> = Mutex::new(None);
+static PLAYBACK: Mutex<Option<(Worker, Sender<Write>)>> = Mutex::new(None);
+static SETTINGS: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
+
+#[derive(Clone, Copy)]
+struct Block {
+    epoch: u64,
+    n: usize,
+    samples: [f32; BLOCK],
+}
+impl Block {
+    fn empty(epoch: u64) -> Self {
+        Self {
+            epoch,
+            n: 0,
+            samples: [0.; BLOCK],
+        }
+    }
+}
+
+struct Worker {
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+}
+fn stop_worker(worker: Worker) {
+    worker.stop.store(true, Release);
+    worker.handle.thread().unpark();
+    let Worker { handle, .. } = worker;
+    let _ = handle.join();
+}
+fn launch(
+    name: &str,
+    work: impl FnOnce(Arc<AtomicBool>, Sender<()>) -> Result<()> + Send + 'static,
+) -> Result<Worker> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let quit = stop.clone();
+    let (tx, rx) = bounded(1);
+    let handle = thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let signal = tx.clone();
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(quit, signal)))
+                    .unwrap_or_else(|_| {
+                        Err(format!(
+                            "{name_owned} worker failed",
+                            name_owned = thread::current().name().unwrap_or("audio")
+                        ))
+                    });
+            if let Err(message) = result {
+                *ERROR.lock() = message.clone();
+                ws_hub::event(json!({"type":"audio.error","message":message}), Vec::new());
+            }
+            drop(tx);
+        })
+        .map_err(err)?;
+    if rx.recv().is_err() {
+        let _ = handle.join();
+        return Err(error());
+    }
+    Ok(Worker { stop, handle })
+}
+
+pub fn error() -> String {
+    ERROR.lock().clone()
+}
+pub fn level() -> f32 {
+    f32::from_bits(LEVEL.load(Relaxed))
+}
+pub fn active() -> bool {
+    ACTIVE.load(Relaxed)
+}
+pub fn running() -> bool {
+    CAPTURE
+        .lock()
+        .as_ref()
+        .is_some_and(|w| !w.handle.is_finished())
+}
+pub fn configure(model: String, wake: Option<String>) -> Result<()> {
+    if running() {
+        return Err("Stop capture before changing models".into());
+    }
+    *SETTINGS.lock() = Some((model, wake));
+    Ok(())
+}
+pub fn start() -> Result<()> {
+    let mut slot = CAPTURE.lock();
+    if slot.as_ref().is_some_and(|w| !w.handle.is_finished()) {
+        return Ok(());
+    }
+    if let Some(old) = slot.take() {
+        stop_worker(old);
+    }
+    let Some((model, wake)) = SETTINGS.lock().clone() else {
+        *ERROR.lock() = "Call configure_capture with a Silero ONNX file first".into();
+        return Err(error());
+    };
+    ERROR.lock().clear();
+    *slot = Some(launch("astra-vad", move |stop, ready| {
+        capture(stop, ready, &model, wake.as_deref())
+    })?);
+    Ok(())
+}
+pub fn stop() {
+    let mut slot = CAPTURE.lock();
+    if let Some(worker) = slot.take() {
+        stop_worker(worker);
+    }
+    ACTIVE.store(false, Release);
+    LEVEL.store(0, Release);
+    DUCK.store(false, Release);
+}
+
+struct Silero {
+    model: Session,
+    state: Vec<f32>,
+    context: [f32; 64],
+}
+impl Silero {
+    fn load(path: &str) -> Result<Self> {
+        if !std::path::Path::new(path).is_file() {
+            return Err("Silero VAD ONNX file missing".into());
+        }
+        let model = Session::builder()
+            .map_err(err)?
+            .with_intra_threads(1)
+            .map_err(err)?
+            .with_inter_threads(1)
+            .map_err(err)?
+            .commit_from_file(path)
+            .map_err(err)?;
+        Ok(Self {
+            model,
+            state: vec![0.; 256],
+            context: [0.; 64],
+        })
+    }
+    fn score(&mut self, x: &[f32]) -> Result<f32> {
+        let mut input = Vec::with_capacity(576);
+        input.extend_from_slice(&self.context);
+        input.extend_from_slice(x);
+        self.context.copy_from_slice(&x[WINDOW - 64..]);
+        let outputs = self
+            .model
+            .run(ort::inputs![
+                Tensor::from_array(([1, 576], input)).map_err(err)?,
+                Tensor::from_array(([2, 1, 128], self.state.clone())).map_err(err)?,
+                Tensor::from_array(((), vec![16000i64])).map_err(err)?
+            ])
+            .map_err(err)?;
+        let (_, state) = outputs["stateN"].try_extract_tensor::<f32>().map_err(err)?;
+        if state.len() != 256 {
+            return Err("Silero returned invalid recurrent state".into());
+        }
+        self.state.copy_from_slice(state);
+        let (_, p) = outputs["output"].try_extract_tensor::<f32>().map_err(err)?;
+        p.first()
+            .copied()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| "Invalid Silero probability".into())
+    }
+}
+
+#[derive(Default)]
+struct Segmenter {
+    pre: VecDeque<i16>,
+    speech: Vec<i16>,
+    silence: usize,
+    last_voice: Option<Instant>,
+}
+impl Segmenter {
+    fn ingest(&mut self, x: &[f32], voice: bool) -> Option<(Vec<u8>, f64)> {
+        if voice {
+            if self.speech.is_empty() {
+                self.speech.extend(self.pre.drain(..));
+            }
+            self.silence = 0;
+            self.last_voice = Some(Instant::now());
+        } else if self.speech.is_empty() {
+            for &sample in x {
+                if self.pre.len() == PRE {
+                    self.pre.pop_front();
+                }
+                self.pre.push_back(i16::from_sample(sample));
+            }
+            return None;
+        } else {
+            self.silence += 1;
+        }
+        self.speech.extend(x.iter().map(|&v| i16::from_sample(v)));
+        if self.silence >= END_WINDOWS || self.speech.len() >= RATE * 20 {
+            let delay = self
+                .last_voice
+                .take()
+                .map_or(0., |t| t.elapsed().as_secs_f64() * 1000.);
+            let mut pcm = Vec::with_capacity(self.speech.len() * 2);
+            for s in self.speech.drain(..) {
+                pcm.extend_from_slice(&s.to_le_bytes());
+            }
+            self.silence = 0;
+            return Some((pcm, delay));
+        }
+        None
+    }
+}
+
+// Fractional box integration, preserving phase over callbacks (including 44.1 kHz).
+#[derive(Default)]
+struct Downsample {
+    sum: f32,
+    phase: u32,
+}
+impl Downsample {
+    fn feed(&mut self, sample: f32, hz: u32) -> Option<f32> {
+        let time = RATE as u32;
+        let first = time.min(hz - self.phase);
+        self.sum += first as f32 * sample;
+        self.phase += first;
+        if self.phase < hz {
+            return None;
+        }
+        let y = self.sum / hz as f32;
+        self.phase = time - first;
+        self.sum = sample * self.phase as f32;
+        Some(y.clamp(-1., 1.))
+    }
+}
+
+fn input_stream<T: SizedSample>(
+    device: &cpal::Device,
+    cfg: &cpal::StreamConfig,
+    mut producer: HeapProd<Block>,
+    failure: Arc<AtomicBool>,
+) -> Result<cpal::Stream>
+where
+    f32: FromSample<T>,
+{
+    let channels = cfg.channels as usize;
+    let length = cfg.sample_rate.0 as usize / 100;
+    let mut block = Block::empty(0);
+    let consumer = thread::current();
+    let onerr = consumer.clone();
+    let overrun = failure.clone();
+    device
+        .build_input_stream(
+            cfg,
+            move |data: &[T], _| {
+                for frame in data.chunks_exact(channels) {
+                    block.samples[block.n] =
+                        frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / channels as f32;
+                    block.n += 1;
+                    if block.n == length {
+                        if producer.try_push(block).is_err() {
+                            overrun.store(true, Release);
+                        }
+                        block.n = 0;
+                        consumer.unpark();
+                    }
+                }
+            },
+            move |_| {
+                failure.store(true, Release);
+                onerr.unpark();
+            },
+            None,
+        )
+        .map_err(err)
+}
+
+fn capture(
+    stop: Arc<AtomicBool>,
+    ready: Sender<()>,
+    model: &str,
+    wake_path: Option<&str>,
+) -> Result<()> {
+    let mut vad = Silero::load(model)?;
+    let mut wake = if let Some(path) = wake_path {
+        let mut w = Rustpotter::new(&RustpotterConfig::default())?;
+        w.add_wakeword_from_file("assistant", path)?;
+        Some(w)
+    } else {
+        None
+    };
+    let mut wake_frame = Vec::new();
+    let mut armed_until = Instant::now();
+    let device = cpal::default_host()
+        .default_input_device()
+        .ok_or("No default microphone")?;
+    let supported = device.default_input_config().map_err(err)?;
+    let cfg = supported.config();
+    let hz = cfg.sample_rate.0;
+    if !(16000..=192000).contains(&hz) {
+        return Err("Unsupported microphone rate".into());
+    }
+    let (prod, mut cons) = HeapRb::<Block>::new(64).split();
+    let failed = Arc::new(AtomicBool::new(false));
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => input_stream::<f32>(&device, &cfg, prod, failed.clone())?,
+        SampleFormat::I16 => input_stream::<i16>(&device, &cfg, prod, failed.clone())?,
+        SampleFormat::I32 => input_stream::<i32>(&device, &cfg, prod, failed.clone())?,
+        SampleFormat::U16 => input_stream::<u16>(&device, &cfg, prod, failed.clone())?,
+        _ => return Err("Unsupported microphone sample type".into()),
+    };
+    let mut down = Downsample::default();
+    let mut window = Vec::with_capacity(WINDOW);
+    let mut segment = Segmenter::default();
+    stream.play().map_err(err)?;
+    let _ = ready.send(());
+    while !stop.load(Acquire) {
+        if failed.load(Acquire) {
+            return Err("Microphone disconnected or input overrun".into());
+        }
+        let Some(block) = cons.try_pop() else {
+            thread::park();
+            continue;
+        };
+        for &sample in &block.samples[..block.n] {
+            let Some(x) = down.feed(sample, hz) else {
+                continue;
+            };
+            if let Some(w) = wake.as_mut() {
+                wake_frame.push(x);
+                if wake_frame.len() == w.get_samples_per_frame()
+                    && w.process_samples(std::mem::take(&mut wake_frame)).is_some()
+                {
+                    armed_until = Instant::now() + Duration::from_secs(5);
+                }
+            }
+            window.push(x);
+            if window.len() != WINDOW {
+                continue;
+            }
+            let rms = (window.iter().map(|x| x * x).sum::<f32>() / WINDOW as f32).sqrt();
+            LEVEL.store(rms.to_bits(), Relaxed);
+            let p = vad.score(&window)?;
+            let epoch = SPEAKING.load(Acquire);
+            let reference = f32::from_bits(OUTPUT_RMS.load(Relaxed));
+            let armed =
+                wake.is_none() || Instant::now() < armed_until || !segment.speech.is_empty();
+            let candidate = armed
+                && p >= if segment.speech.is_empty() {
+                    0.60
+                } else {
+                    0.35
+                };
+            DUCK.store(candidate && epoch != 0, Release);
+            let voiced = candidate && (epoch == 0 || rms > (reference * 0.35).max(0.018));
+            if voiced && epoch != 0 && cancel(epoch) {
+                ws_hub::event(json!({"type":"barge_in","epoch":epoch}), Vec::new());
+            }
+            ACTIVE.store(voiced, Relaxed);
+            if let Some((pcm, ms)) = segment.ingest(&window, voiced) {
+                if !ws_hub::event(json!({"type":"speech","vad_ms":ms}), pcm) {
+                    return Err("Voice event queue unavailable or full".into());
+                }
+                armed_until = Instant::now();
+            }
+            window.clear();
+        }
+    }
+    Ok(())
+}
+
+pub fn begin() -> u64 {
+    EPOCH.fetch_add(1, AcqRel) + 1
+}
+pub fn cancel(epoch: u64) -> bool {
+    let ok = EPOCH
+        .compare_exchange(epoch, epoch.wrapping_add(1), AcqRel, Acquire)
+        .is_ok();
+    if ok {
+        SPEAKING.store(0, Release);
+    }
+    ok
+}
+struct Write {
+    epoch: u64,
+    pcm: Vec<i16>,
+    rate: u32,
+    ack: Sender<bool>,
+}
+pub fn write(epoch: u64, pcm: Vec<i16>, rate: u32) -> Result<bool> {
+    if epoch == 0 || epoch != EPOCH.load(Acquire) {
+        return Ok(false);
+    }
+    let (ack, wait) = bounded(1);
+    {
+        let mut slot = PLAYBACK.lock();
+        if slot.as_ref().is_none_or(|(w, _)| w.handle.is_finished()) {
+            if let Some((worker, _)) = slot.take() {
+                stop_worker(worker);
+            }
+            let (tx, rx) = bounded(4);
+            let worker = launch("astra-output", move |stop, ready| play(stop, ready, rx))?;
+            *slot = Some((worker, tx));
+        }
+        let (worker, tx) = slot.as_ref().unwrap();
+        tx.try_send(Write {
+            epoch,
+            pcm,
+            rate,
+            ack,
+        })
+        .map_err(|_| "Concurrent PCM writers")?;
+        worker.handle.thread().unpark();
+    }
+    wait.recv_timeout(Duration::from_secs(3))
+        .map_err(|_| "Audio output stopped or timed out".into())
+}
+pub fn shutdown() {
+    stop();
+    begin();
+    let mut slot = PLAYBACK.lock();
+    if let Some((worker, _)) = slot.take() {
+        stop_worker(worker);
+    }
+    OUTPUT_RMS.store(0, Release);
+    SPEAKING.store(0, Release);
+}
+
+#[derive(Default)]
+struct Envelope {
+    energy: f32,
+    delta: f32,
+    last: f32,
+    count: u32,
+    phase: u32,
+    open: bool,
+}
+impl Envelope {
+    fn push(&mut self, x: f32, hz: u32) -> Option<[f32; 6]> {
+        self.energy += x * x;
+        self.delta += (x - self.last).abs();
+        self.last = x;
+        self.count += 1;
+        self.phase += 60;
+        if self.phase < hz {
+            return None;
+        }
+        self.phase -= hz;
+        let rms = (self.energy / self.count as f32).sqrt().min(1.);
+        let bright = (self.delta / self.count as f32 / (rms + 0.001) * 3.).min(1.);
+        self.energy = 0.;
+        self.delta = 0.;
+        self.count = 0;
+        OUTPUT_RMS.store(rms.to_bits(), Relaxed);
+        if rms < 0.0001 {
+            if !self.open {
+                return None;
+            }
+            self.open = false;
+            return Some([0.; 6]);
+        }
+        self.open = true;
+        let open = (rms * 5.).min(1.);
+        let round = open * (1. - bright);
+        let wide = open * bright;
+        Some([
+            rms,
+            open * 0.66,
+            wide * 0.6,
+            round * 0.45,
+            wide * 0.4,
+            round * 0.55,
+        ])
+    }
+}
+fn output_stream<T: SizedSample + FromSample<f32>>(
+    device: &cpal::Device,
+    cfg: &cpal::StreamConfig,
+    mut cons: HeapCons<Block>,
+    mut metrics: HeapProd<[f32; 6]>,
+    failed: Arc<AtomicBool>,
+) -> Result<cpal::Stream> {
+    let channels = cfg.channels as usize;
+    let hz = cfg.sample_rate.0;
+    let mut current = Block::empty(0);
+    let mut pos = 0;
+    let worker = thread::current();
+    let onerr = worker.clone();
+    let mut envelope = Envelope::default();
+    device
+        .build_output_stream(
+            cfg,
+            move |data: &mut [T], _| {
+                let epoch = EPOCH.load(Acquire);
+                let gain = if DUCK.load(Acquire) { 0.22 } else { 1. };
+                let mut needs_wake = false;
+                let mut empty = false;
+                for frame in data.chunks_exact_mut(channels) {
+                    while !empty && (current.epoch != epoch || pos == current.n) {
+                        if let Some(next) = cons.try_pop() {
+                            current = next;
+                            pos = 0;
+                            needs_wake = true;
+                        } else {
+                            empty = true;
+                            SPEAKING.store(0, Release);
+                        }
+                    }
+                    let x = if empty {
+                        0.
+                    } else {
+                        if pos == 0 {
+                            SPEAKING.store(epoch, Release);
+                        }
+                        let s = current.samples[pos] * gain;
+                        pos += 1;
+                        s
+                    };
+                    frame.fill(T::from_sample(x));
+                    if let Some(values) = envelope.push(x, hz) {
+                        let _ = metrics.try_push(values);
+                        needs_wake = true;
+                    }
+                }
+                if needs_wake {
+                    worker.unpark();
+                }
+            },
+            move |_| {
+                failed.store(true, Release);
+                onerr.unpark();
+            },
+            None,
+        )
+        .map_err(err)
+}
+
+#[derive(Default)]
+struct Converter {
+    epoch: u64,
+    rate: u32,
+    phase: u32,
+    previous: f32,
+}
+impl Converter {
+    fn convert(&mut self, req: &Write, hz: u32) -> Vec<f32> {
+        if (self.epoch, self.rate) != (req.epoch, req.rate) {
+            *self = Self {
+                epoch: req.epoch,
+                rate: req.rate,
+                phase: 0,
+                previous: f32::from_sample(req.pcm[0]),
+            };
+        }
+        let mut out = Vec::with_capacity(req.pcm.len() * hz as usize / req.rate as usize + 1);
+        for &s in &req.pcm {
+            let x = f32::from_sample(s);
+            while self.phase < hz {
+                out.push(self.previous + (x - self.previous) * (self.phase as f32 / hz as f32));
+                self.phase += req.rate;
+            }
+            self.phase -= hz;
+            self.previous = x;
+        }
+        out
+    }
+}
+fn play(stop: Arc<AtomicBool>, ready: Sender<()>, rx: Receiver<Write>) -> Result<()> {
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or("No default output")?;
+    let supported = device.default_output_config().map_err(err)?;
+    let cfg = supported.config();
+    let hz = cfg.sample_rate.0;
+    if !(8000..=192000).contains(&hz) {
+        return Err("Unsupported speaker rate".into());
+    }
+    let (mut prod, cons) = HeapRb::<Block>::new(8).split();
+    let (metrics, mut levels) = HeapRb::<[f32; 6]>::new(32).split();
+    let failed = Arc::new(AtomicBool::new(false));
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => output_stream::<f32>(&device, &cfg, cons, metrics, failed.clone())?,
+        SampleFormat::I16 => output_stream::<i16>(&device, &cfg, cons, metrics, failed.clone())?,
+        SampleFormat::I32 => output_stream::<i32>(&device, &cfg, cons, metrics, failed.clone())?,
+        SampleFormat::U16 => output_stream::<u16>(&device, &cfg, cons, metrics, failed.clone())?,
+        _ => return Err("Unsupported speaker format".into()),
+    };
+    stream.play().map_err(err)?;
+    let _ = ready.send(());
+    let mut seq = 0u32;
+    let mut converter = Converter::default();
+    let mut flush = || {
+        while let Some(frame) = levels.try_pop() {
+            ws_hub::send_lips(seq, frame);
+            seq = seq.wrapping_add(1);
+        }
+    };
+    while !stop.load(Acquire) {
+        flush();
+        if failed.load(Acquire) {
+            return Err("Output device disconnected".into());
+        }
+        let Ok(req) = rx.try_recv() else {
+            thread::park();
+            continue;
+        };
+        let audio = converter.convert(&req, hz);
+        'blocks: for chunk in audio.chunks(hz as usize / 100) {
+            let mut block = Block::empty(req.epoch);
+            block.n = chunk.len();
+            block.samples[..chunk.len()].copy_from_slice(chunk);
+            loop {
+                if stop.load(Acquire) || failed.load(Acquire) || EPOCH.load(Acquire) != req.epoch {
+                    break 'blocks;
+                }
+                if prod.try_push(block).is_ok() {
+                    break;
+                }
+                thread::park();
+                flush();
+            }
+        }
+        let _ = req
+            .ack
+            .send(!failed.load(Acquire) && req.epoch == EPOCH.load(Acquire));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preroll_and_endpoint() {
+        let mut s = Segmenter::default();
+        for _ in 0..20 {
+            s.ingest(&[0.1; WINDOW], false);
+        }
+        assert_eq!(s.pre.len(), 4800);
+        s.ingest(&[0.4; WINDOW], true);
+        for _ in 1..END_WINDOWS {
+            assert!(s.ingest(&[0.; WINDOW], false).is_none());
+        }
+        let (data, _) = s.ingest(&[0.; WINDOW], false).unwrap();
+        assert_eq!(data.len(), 2 * (4800 + WINDOW * (END_WINDOWS + 1)));
+    }
+    #[test]
+    fn downsample_counts() {
+        for hz in [16000, 44100, 48000, 96000] {
+            let mut d = Downsample::default();
+            assert_eq!((0..hz).filter(|_| d.feed(0.5, hz).is_some()).count(), 16000);
+        }
+    }
+    #[test]
+    fn exactly_sixty_mouth_frames() {
+        let mut e = Envelope::default();
+        assert_eq!(
+            (0..44100).filter(|_| e.push(0.5, 44100).is_some()).count(),
+            60
+        );
+    }
+    #[test]
+    fn stale_cancel_cannot_kill_successor() {
+        let a = begin();
+        let b = begin();
+        assert!(!cancel(a));
+        assert!(cancel(b));
+    }
+}

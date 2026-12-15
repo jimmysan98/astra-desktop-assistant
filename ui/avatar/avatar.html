@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Astra Desktop Assistant — 3D Avatar Overlay</title>
+  <link rel="icon" type="image/x-icon" href="../assets/astra.ico">
+  <link rel="icon" type="image/svg+xml" href="../assets/logo.svg">
+  <link rel="stylesheet" href="./style.css">
+
+  <!-- ES Module Import Map for Three.js and @pixiv/three-vrm -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "../vendor/three.module.js",
+      "three/addons/": "../vendor/",
+      "@pixiv/three-vrm": "../vendor/three-vrm.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app-container">
+    <!-- Transparent 3D Canvas Layer -->
+    <div id="canvas-container">
+      <canvas id="avatar-canvas"></canvas>
+    </div>
+
+    <!-- Draggable Handle for pywebview Window Dragging -->
+    <div id="drag-handle" title="Перетащить персонажа">
+      <svg viewBox="0 0 24 24">
+        <path d="M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2l-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z"/>
+      </svg>
+    </div>
+
+    <!-- Status Badge (Hover to view) -->
+    <div id="status-badge">
+      <span class="status-dot loading"></span>
+      <span id="status-label">Загрузка Астры...</span>
+    </div>
+
+    <div id="reaction" role="status" hidden></div>
+    <div id="avatar-menu" role="group" aria-label="Действия персонажа" hidden>
+      <button data-action="chat" title="Открыть чат">Чат</button>
+      <button data-action="wave" title="Помахать рукой">Привет</button>
+      <button data-action="walk" title="Гулять по рабочему столу">Идти</button>
+      <button data-action="auto" title="Самостоятельное поведение">Авто</button>
+      <button data-action="window" title="Сесть на активное окно">Окно</button>
+      <button data-action="taskbar_sit" title="Сесть на панель задач">Сесть</button>
+      <button data-action="free" title="Остановиться">Стоп</button>
+      <button data-action="close" title="Закрыть меню">Закрыть</button>
+    </div>
+    <!-- Loading Spinner Overlay -->
+    <div id="loading-overlay">
+      <div class="spinner"></div>
+      <div class="loading-text">Загружаю персонажа…</div>
+    </div>
+  </div>
+
+  <!-- Main Avatar Bootstrap Module -->
+  <script type="module" src="./avatar.js"></script>
+</body>
+</html>

@@ -1,0 +1,164 @@
+import { icon } from './home_ui.mjs';
+
+const KEY = 'astra_chat_history_v1';
+const CHAT_LIMIT = 40;
+const MESSAGE_LIMIT = 120;
+const SENDERS = new Set(['user', 'astra', 'jarvis']);
+const get = (id) => document.getElementById(id);
+
+export function safeSources(items) {
+  if (!Array.isArray(items)) return [];
+  const sources = new Map();
+  for (const item of items) {
+    if (sources.size >= 12) break;
+    if (typeof item?.url !== 'string') continue;
+    try {
+      const url = new URL(item.url);
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || sources.has(url.href)) continue;
+      sources.set(url.href, {
+        url: url.href,
+        title: typeof item.title === 'string' && item.title.trim().slice(0, 160) || url.hostname,
+        snippet: typeof item.snippet === 'string' ? item.snippet.slice(0, 460) : '',
+      });
+    } catch {
+      // A malformed link does not belong in the conversation.
+    }
+  }
+  return [...sources.values()];
+}
+
+function load() {
+  try {
+    const data = JSON.parse(localStorage.getItem(KEY));
+    if (!Array.isArray(data)) return [];
+    return data.slice(0, CHAT_LIMIT).flatMap((chat) => {
+      if (typeof chat?.id !== 'string' || typeof chat.title !== 'string' || !Array.isArray(chat.messages)) return [];
+      const messages = chat.messages.slice(-MESSAGE_LIMIT).flatMap((message) => {
+        if (!SENDERS.has(message?.sender) || typeof message.text !== 'string') return [];
+        return [{
+          sender: message.sender,
+          text: message.text,
+          status: typeof message.status === 'string' ? message.status : '',
+          sources: safeSources(message.sources),
+        }];
+      });
+      return messages.length ? [{ id: chat.id, title: chat.title, messages }] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function titleFrom(text) {
+  const normalized = text.trim().replace(/\s+/g, ' ');
+  const query = normalized.replace(/^найди (?:в интернете|файл)\s+/iu, '');
+  const title = query.charAt(0).toLocaleUpperCase('ru-RU') + query.slice(1);
+  return title.length > 52 ? `${title.slice(0, 51).trimEnd()}…` : title;
+}
+
+export function createChatArchive(onSelect, onStorageError) {
+  const shell = get('home-shell');
+  const historyToggle = get('chat-history-toggle');
+  const rail = get('chat-threads');
+  const threadList = get('chat-thread-list');
+  const last = get('btn-last-chat');
+  const threads = load();
+  let active = null;
+  let storageError = false;
+
+  function setHistoryOpen(open) {
+    shell.dataset.historyOpen = String(open);
+    historyToggle.setAttribute('aria-expanded', String(open));
+    rail.hidden = !open;
+  }
+
+  function select(thread) {
+    if (active === thread && thread) return;
+    active = thread;
+    window.dispatchEvent(new CustomEvent('astra-thread', { detail: { id: thread?.id || '' } }));
+    if (thread) setHistoryOpen(true);
+    renderList();
+    onSelect();
+  }
+
+  function renderList() {
+    const rows = threads.map((thread) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'thread-button';
+      button.dataset.threadId = thread.id;
+      if (thread === active) button.setAttribute('aria-current', 'true');
+      const label = document.createElement('span');
+      label.textContent = thread.title;
+      button.title = thread.title;
+      button.append(icon('chat'), label);
+      item.append(button);
+      return item;
+    });
+    threadList.replaceChildren(...rows);
+    get('chat-threads-empty').hidden = threads.length > 0;
+    last.hidden = threads.length === 0;
+  }
+
+  function persist() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(threads));
+      storageError = false;
+    } catch {
+      if (!storageError) onStorageError('Не удалось записать новые сообщения в локальную историю.');
+      storageError = true;
+    }
+  }
+
+  threadList.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-thread-id]');
+    if (!button) return;
+    const thread = threads.find(({ id }) => id === button.dataset.threadId);
+    if (thread) {
+      select(thread);
+      Array.from(threadList.querySelectorAll('button')).find((item) => item.dataset.threadId === thread.id)?.focus();
+    }
+  });
+  historyToggle.addEventListener('click', () => setHistoryOpen(rail.hidden));
+  get('btn-new-chat').addEventListener('click', () => {
+    select(null);
+    get('chat-input-text').focus();
+  });
+  last.addEventListener('click', () => {
+    if (threads[0]) select(threads[0]);
+    get('chat-input-text').focus();
+  });
+  renderList();
+
+  return {
+    get active() { return active; },
+    ensure() {
+      active ??= { id: crypto.randomUUID(), title: 'Чат с Астрой', messages: [] };
+      return active;
+    },
+    append(thread, sender, text, status = '') {
+      const first = !thread.messages.length;
+      const message = { sender, text, status, sources: [] };
+      thread.messages.push(message);
+      if (thread.messages.length > MESSAGE_LIMIT) thread.messages.shift();
+      if (first || sender === 'user') {
+        if (thread.title === 'Чат с Астрой' && sender === 'user') thread.title = titleFrom(text);
+        const index = threads.indexOf(thread);
+        if (index >= 0) threads.splice(index, 1);
+        threads.unshift(thread);
+        if (threads.length > CHAT_LIMIT) threads.pop();
+        if (first && thread === active) setHistoryOpen(true);
+        renderList();
+      }
+      return message;
+    },
+    removeActive() {
+      const index = threads.indexOf(active);
+      if (index >= 0) threads.splice(index, 1);
+      select(null);
+      persist();
+    },
+    persist,
+  };
+}
