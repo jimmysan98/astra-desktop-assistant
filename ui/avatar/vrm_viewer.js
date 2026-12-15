@@ -19,7 +19,7 @@ export class VRMViewer {
     this.canvas = canvasElement;
     this.options = Object.assign({
       maxPixelRatio: 1.6,
-      modelUrl: './assets/models/astra_avatar.vrm',
+      modelUrl: './assets/models/White_Haired_Girl.vrm',
     }, options);
 
     this.scene = null;
@@ -31,6 +31,7 @@ export class VRMViewer {
     this.direction = 1;
     this.feetRatio = 0.97;
     this.frames = new Map();
+    this.outlines = new Set();
     this.isLoaded = false;
     this.listeners = new Map();
 
@@ -53,6 +54,7 @@ export class VRMViewer {
       VRMUtils.deepDispose?.(this.vrm.scene);
     }
     this.frames.clear();
+    this.outlines.clear();
     this.scene?.clear();
     // This canvas is reused after 2D/2.5D and on failed imports. Clear the
     // default framebuffer explicitly before handing it back to the overlay.
@@ -77,7 +79,8 @@ export class VRMViewer {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       alpha: true,
-      antialias: true,
+      // resize() already supersamples the final transparent surface.
+      antialias: false,
       powerPreference: 'low-power',
       preserveDrawingBuffer: false,
     });
@@ -146,8 +149,13 @@ export class VRMViewer {
     VRMUtils.removeUnnecessaryVertices(gltf.scene);
     if (VRMUtils.combineSkeletons) VRMUtils.combineSkeletons(gltf.scene);
     else VRMUtils.removeUnnecessaryJoints?.(gltf.scene);
+    this.outlines.clear();
     vrm.scene.traverse((obj) => {
-      if (obj.isMesh) obj.frustumCulled = false;
+      if (!obj.isMesh) return;
+      obj.frustumCulled = false;
+      for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+        if (mat?.visible && mat.isOutline && mat.outlineWidthMode === 'worldCoordinates') this.outlines.add(mat);
+      }
     });
     if (vrm.lookAt) vrm.lookAt.target = this.lookAtTarget;
     this.scene.add(vrm.scene);
@@ -232,6 +240,10 @@ export class VRMViewer {
 
     const frame = this.frames.get(this.pose);
     if (frame) this.feetRatio = framePose(this.camera, width / height, frame);
+    // Subpixel MToon backfaces flicker as isolated dark dots on light hair.
+    // Re-evaluate after each pose or size change so visible outlines survive.
+    const pxPerUnit = height / (this.camera.top - this.camera.bottom);
+    for (const mat of this.outlines) mat.visible = mat.outlineWidthFactor * pxPerUnit >= .5;
 
     if (this.renderer) {
       // Keep the original 1.25 cap on large 3D surfaces. Small desktop

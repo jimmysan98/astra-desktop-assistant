@@ -29,7 +29,7 @@ test('feet stay on the floor during stance and lift on the return swing', () => 
 function fixture() {
   window.calls = [];
   window.pywebview = { api: {
-    get_avatar: async () => ({ kind:'2d' }),
+    get_avatar: async () => ({ kind:'2.5d', model:'kujira' }),
     get_overlay_state: async () => ({anchor:'free',pose:'standing',visible:true}),
     set_avatar_anchor: async anchor => { calls.push(anchor); return {anchor}; },
     on_avatar_click: async () => calls.push('chat'),
@@ -43,7 +43,7 @@ test('desktop avatars · motion, selection, interaction and cleanup', {skip:!exi
   await navigate('avatar/avatar.html');
   await until(() => evaluate('window.avatar?.isReady()'), 'desktop character');
   await evaluate("document.body.style.setProperty('background','#61779a','important')");
-  const entries = [['2d','astra-vector'],['2.5d','astra-portrait'],['2.5d','kujira'],['3d','astra-vrm']];
+  const entries = [['2.5d','kujira']];
   if (existsSync('ui/avatar/assets/models/White_Haired_Girl.vrm')) entries.push(['3d','white-haired-girl']);
   for (const [kind, model] of entries) {
     await evaluate('avatarController.loadModel(' + JSON.stringify({ kind, model, pose:'walking' }) + ')');
@@ -73,8 +73,7 @@ test('desktop avatars · motion, selection, interaction and cleanup', {skip:!exi
     await shot(model + '-window');
     await evaluate("document.getElementById('qa-frame').remove();document.body.style.setProperty('background','#61779a','important')");
     await setViewport(360, 514);
-    assert.equal(await evaluate('document.querySelectorAll(".avatar-outfit").length'),
-      kind === '3d' || model === 'kujira' ? 0 : 1);
+    assert.equal(await evaluate('document.querySelectorAll(".avatar-outfit").length'),0);
     if (model === 'kujira') {
       assert.equal(await evaluate('document.querySelectorAll("canvas.kujira").length'), 1);
       assert.ok(await evaluate(`(() => {
@@ -117,7 +116,7 @@ test('desktop avatars · motion, selection, interaction and cleanup', {skip:!exi
     const c=avatarController, original=c.switchCharacter, log=[];
     c.switchCharacter = function(next) { log.push(next.model); return original.call(this,next); };
     try {
-      for (let i=0;i<10;i++) c.loadModel({kind:'3d', model:'astra-vrm'});
+      for (let i=0;i<10;i++) c.loadModel({kind:'3d', model:'white-haired-girl'});
       await c.loadModel({kind:'2.5d',model:'kujira'});
       return log;
     } finally { c.switchCharacter = original; }

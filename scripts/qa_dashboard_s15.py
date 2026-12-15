@@ -79,6 +79,12 @@ class DemoBridge:
     def get_avatar(self):
         return dict(kind="2.5d", model="kujira", label="Kujira", pose="sitting")
 
+    def get_avatar_library(self):
+        items = [dict(kind="2.5d", model="kujira", label="Kujira")]
+        if (Path(__file__).resolve().parents[1] / "ui/avatar/assets/models/White_Haired_Girl.vrm").is_file():
+            items.insert(0, dict(kind="3d", model="white-haired-girl", label="White_Haired_Girl"))
+        return items
+
     def get_overlay_state(self):
         return dict(pose="sitting", anchor="window", seat="window", scale=100)
 

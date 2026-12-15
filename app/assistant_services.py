@@ -178,8 +178,8 @@ class AssistantServices:
         self.lock = threading.RLock()
         self.path = self.root / "desktop.json"
         self.avatars = AvatarLibrary(self.root)
-        self.avatar = "3d"
-        self.avatar_model = None
+        self.avatar, self.avatar_model = "3d", None
+        self._restore_avatar("3d")
         self.avatar_anchor = "free"
         self.avatar_scale = 100
         self.profile = DEFAULT.copy()
@@ -189,17 +189,11 @@ class AssistantServices:
                 data = json.loads(self.path.read_text("utf8"))
                 if data["profile"].get("provider") == "local":
                     data["profile"].update(provider="none", model="")
-                if data.get("avatar") in KINDS:
-                    self.avatar = data["avatar"]
+                self._restore_avatar(data.get("avatar"), data.get("avatar_model"))
                 if data.get("avatar_anchor") in ANCHORS:
                     self.avatar_anchor = data["avatar_anchor"]
                 if type(data.get("avatar_scale")) is int and 35 <= data["avatar_scale"] <= 120:
                     self.avatar_scale = data["avatar_scale"]
-                if data.get("avatar_model"):
-                    try:
-                        self.avatar_model = self.avatars.resolve(self.avatar, data["avatar_model"])["model"]
-                    except (ValueError, OSError):
-                        pass  # a missing local asset must not invalidate the rest of the profile
                 if self.avatar_model != "kujira":
                     self.avatar_anchor = LYING_TO_SITTING.get(self.avatar_anchor, self.avatar_anchor)
                 # A removable search root can disappear between launches.
@@ -208,6 +202,18 @@ class AssistantServices:
                 self.commands = validate_commands(data["commands"])
             except (KeyError, OSError, ValueError, TypeError, AttributeError):
                 self.commands = {}
+
+    def _restore_avatar(self, kind, model=None):
+        # Old vector/portrait selections migrate to Kujira. An unavailable
+        # personal VRM must not invalidate commands, notes or the rest of a profile.
+        try:
+            try:
+                entry = self.avatars.resolve(kind, model) if model else self.avatars.preferred(kind)
+            except (ValueError, OSError):
+                entry = self.avatars.preferred(kind)
+        except (ValueError, OSError):
+            return
+        self.avatar, self.avatar_model = entry["kind"], entry["model"]
 
     @staticmethod
     def validate(profile, *, check_folder=True):
@@ -241,8 +247,13 @@ class AssistantServices:
                 avatar = self.avatar
                 if avatar_model is None:
                     avatar_model = self.avatar_model
+            elif avatar == "2d" and avatar_model is None:
+                # Compatibility for legacy callers using the removed drawing.
+                avatar, avatar_model = "2.5d", "kujira"
             if avatar not in KINDS:
-                raise ValueError("Выберите 2D, 2.5D или 3D.")
+                raise ValueError("Выберите 2.5D или 3D.")
+            if avatar_model is None:
+                avatar_model = self.avatars.preferred(avatar)["model"]
             if avatar_model is not None and (avatar_model != self.avatar_model or avatar != self.avatar):
                 self.avatars.resolve(avatar, avatar_model)
             if avatar_anchor is None:

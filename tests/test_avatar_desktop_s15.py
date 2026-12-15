@@ -1,6 +1,7 @@
 """No desktop interaction. Geometry, profile persistence and picker contracts."""
 import base64
 import json
+import struct
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -26,11 +27,14 @@ def api_at(root):
 
 
 @pytest.mark.parametrize("anchor,seat", [("window_lie", "window"), ("taskbar_lie", "taskbar_sit")])
-@pytest.mark.parametrize("kind,model", [
-    ("3d", "astra-vrm"), ("2.5d", "astra-portrait"), ("2d", "astra-vector"),
-])
+@pytest.mark.parametrize("kind,model", [("3d", "white-haired-girl"), ("2.5d", "local")])
 def test_kujira_lying_restore_and_change_model(tmp_path, anchor, seat, kind, model):
     api = api_at(tmp_path)
+    if kind == "3d" and not any(it["model"] == model for it in api.get_avatar_library()):
+        pytest.skip("Personal VRM absent")
+    if model == "local":
+        # Reuse an existing PNG as a local picker input, outside the catalogue.
+        model = api._runtime.services.avatars.install(ROOT / "ui/avatar/assets/characters/kujira-rest.png")["model"]
     api.set_avatar("2.5d", "kujira")
     assert api.set_avatar_anchor(anchor)["pose"] == "lying"
     api.set_avatar_scale(85)
@@ -49,13 +53,13 @@ def test_kujira_lying_restore_and_change_model(tmp_path, anchor, seat, kind, mod
     data.update(avatar_anchor=anchor, avatar_model="missing")
     restored.path.write_text(json.dumps(data), encoding="utf8")
     recovered = api_at(tmp_path)._runtime.services
-    assert recovered.avatar_model is None and recovered.avatar_anchor == seat
+    assert recovered.avatar_model == ("white-haired-girl" if kind == "3d" else "kujira")
+    assert recovered.avatar_anchor == (seat if kind == "3d" else anchor)
     assert recovered.avatar_scale == 85
 
 
 @pytest.mark.parametrize("kind,model", [
-    ("3d", "white-haired-girl"), ("3d", "astra-vrm"), ("2.5d", "kujira"),
-    ("2.5d", "astra-portrait"), ("2d", "astra-vector"),
+    ("3d", "white-haired-girl"), ("2.5d", "kujira"),
 ])
 def test_persist_selected_character_and_motion(tmp_path, kind, model):
     api = api_at(tmp_path)
@@ -77,6 +81,37 @@ def test_persist_selected_character_and_motion(tmp_path, kind, model):
     assert again.get_avatar() == saved
 
 
+@pytest.mark.parametrize("kind,old", [
+    ("3d", "astra-vrm"), ("2d", "astra-vector"), ("2.5d", "astra-portrait"),
+    ("3d", "white-haired-girl"), ("2d", None),
+])
+def test_only_two_defaults_and_legacy_profiles_without_personal_vrm(tmp_path, monkeypatch, kind, old):
+    from astra_assistant.app import config
+    api = api_at(tmp_path)
+    current = [item["model"] for item in api.get_avatar_library()]
+    has_white = (config.MODELS_DIR / "White_Haired_Girl.vrm").is_file()
+    assert current == (["white-haired-girl", "kujira"] if has_white else ["kujira"])
+    assert not (config.MODELS_DIR / "astra_avatar.vrm").exists()
+    svc = api._runtime.services
+    svc.save(avatar_anchor="window", avatar_scale=75)
+    stored = json.loads(svc.path.read_text("utf8"))
+    stored.update(avatar=kind, avatar_model=old)
+    svc.path.write_text(json.dumps(stored), encoding="utf8")
+    expected = "white-haired-girl" if kind == "3d" and has_white else "kujira"
+    assert api_at(tmp_path).get_avatar()["model"] == expected
+    monkeypatch.setattr(config, "MODELS_DIR", tmp_path / "absent")
+    fresh = api_at(tmp_path / "fresh")
+    assert fresh.get_avatar()["model"] == "kujira"
+    restored = api_at(tmp_path)
+    assert restored.get_avatar()["model"] == "kujira"
+    assert len(restored.get_avatar_library()) == 1
+    restored._runtime.services.save()
+    data = json.loads(svc.path.read_text("utf8"))
+    assert data["avatar_model"] == "kujira" and data["avatar"] == "2.5d"
+    for key in ("profile", "commands", "avatar_scale", "avatar_anchor"):
+        assert data[key] == stored[key]
+
+
 @pytest.mark.parametrize("scale", [0, True, -10, 121, "95", 90.2])
 def test_scale_validation(tmp_path, scale):
     api = api_at(tmp_path)
@@ -92,7 +127,10 @@ def test_native_picker_and_recovery_without_original(tmp_path):
     assert api.choose_avatar_file() is None
     model = ROOT / "ui/avatar/assets/models/White_Haired_Girl.vrm"
     if not model.is_file():
-        model = model.with_name("astra_avatar.vrm")
+        model = tmp_path / "picker.vrm"
+        doc = json.dumps({"extensions": {"VRMC_vrm": {"humanoid": {"humanBones": {"hips": {"node": 0}}}}}}).encode()
+        doc += b' ' * (-len(doc) % 4)
+        model.write_bytes(struct.pack("<4sIII4s", b"glTF", 2, 20 + len(doc), len(doc), b"JSON") + doc)
     api.dashboard_win.create_file_dialog.return_value = [str(model)]
     entry = api.choose_avatar_file()
     assert "error" not in entry, (entry, tmp_path)
@@ -113,7 +151,7 @@ def test_native_picker_and_recovery_without_original(tmp_path):
             again.get_avatar_chunk(key, offset)
     next(again._runtime.services.avatars.directory.iterdir()).unlink()
     recovered = api_at(tmp_path)
-    assert recovered.get_avatar() == {"kind": "3d", "custom": model.name == "White_Haired_Girl.vrm"}
+    assert recovered.get_avatar()["model"] == ("white-haired-girl" if model.name == "White_Haired_Girl.vrm" else "kujira")
     assert recovered._runtime.services.commands
 
 

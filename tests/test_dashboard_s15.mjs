@@ -72,7 +72,7 @@ test('Narrow windows · navigation, actions, time inspector and seat preview', o
     })`), 'footer '+w);
   }
   await click('[data-tab="model"]');
-  await until(() => read('!el("avatar-kind").disabled'), 'preview loaded');
+  await until(() => read('!el("avatar-model").disabled'), 'preview loaded');
   for(const [anchor,seat] of [['window','window'],['taskbar_sit','taskbar'],['free','']]) {
     await read(`el('avatar-anchor').value='${anchor}';el('avatar-anchor').dispatchEvent(new Event('change'));true`);
     await until(() => read(`document.querySelector('.model-preview').dataset.seat==='${seat}'`),'seat '+anchor);

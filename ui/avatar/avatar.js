@@ -5,12 +5,12 @@ const MathUtils = {
 import { AstraWebSocket, onPywebviewReady } from '../shared/ws_client.mjs';
 import { AvatarCues, screenPointToGaze } from './avatar_motion.mjs';
 import { LipsyncController } from './lipsync.js';
-import { loadCharacter } from './character.mjs';
+import { characterState, KUJIRA, loadCharacter } from './character.mjs';
 import { anchorPose, isResting, poseForModel, seatInstead, validAnchor, validPose } from './locomotion.mjs';
 import { bindInteractions } from './interactions.mjs';
 
 const ANIMATED_BONES = ['head', 'neck', 'chest', 'spine'];
-const VALID_KINDS = new Set(['3d', '2.5d', '2d']);
+const VALID_KINDS = new Set(['3d', '2.5d']);
 const IDLE_FRAME_MS = 1000 / 15;
 const ACTIVE_FRAME_MS = 1000 / 60;
 const randomBlinkInterval = () => 3 + Math.random() * 3;
@@ -75,13 +75,13 @@ class AvatarController {
     this.loading = Promise.resolve();
     this.exposeBridgeApi();
     this.setupEvents();
-    if (!this.api) this.fallbackStart = setTimeout(() => this.loadModel({ kind: '3d' }), 2000);
+    if (!this.api) this.fallbackStart = setTimeout(() => this.loadModel(KUJIRA), 2000);
   }
 
   loadModel(state) {
     // Keep one in-flight load and the newest requested state. Superseded
     // choices never allocate a WebGL renderer or decode another texture set.
-    this.pendingModel = state || { kind: '3d' };
+    this.pendingModel = characterState(state);
     if (this.switching) return this.loading;
     this.switching = true;
     this.loading = Promise.resolve().then(async () => {
@@ -221,18 +221,18 @@ class AvatarController {
 
   async syncCharacter() {
     try {
-      const state = await this.api?.get_avatar?.() || { kind: '3d' };
+      const state = await this.api?.get_avatar?.() || KUJIRA;
       this.loadModel(state);
       const ov = await this.api?.get_overlay_state?.();
       if (ov) this.applyOverlayState(ov);
     } catch {
-      this.loadModel({ kind: '3d' });
+      this.loadModel(KUJIRA);
     }
   }
 
   setupEvents() {
     this.recoverButton.addEventListener('click', () => {
-      const previous = this.lastGoodModel || { kind: '2d', model: 'astra-vector' };
+      const previous = this.lastGoodModel || KUJIRA;
       this.lastGoodModel = null;
       this.loadModel({ ...previous, pose: this.pose });
     });

@@ -1,12 +1,11 @@
 import { AvatarCues, LYING_RATIO, SEAT_RATIO } from '../avatar/avatar_motion.mjs';
 import { LipsyncController } from '../avatar/lipsync.js';
-import { loadCharacter, validateImageBuffer, validateVrmBuffer } from '../avatar/character.mjs';
+import { KUJIRA, WHITE, characterState, loadCharacter, validateImageBuffer, validateVrmBuffer } from '../avatar/character.mjs';
 import { anchorPose, isResting, poseForModel, seatInstead, validAnchor, validPose } from '../avatar/locomotion.mjs';
 
 export async function loadModelPreview(canvas, status, cueButtons) {
   const api = window.pywebview?.api;
   const connected = canvas.isConnected;
-  const select = connected ? document.getElementById('avatar-kind') : null;
   const fileInput = connected ? document.getElementById('avatar-file-input') : null;
   const resetBtn = connected ? document.getElementById('btn-avatar-reset') : null;
   const fileFeedback = connected ? document.getElementById('avatar-file-feedback') : null;
@@ -18,13 +17,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   const credit = connected ? document.getElementById('avatar-credit') : null;
   const scale = connected ? document.getElementById('avatar-scale') : null;
   const scaleValue = connected ? document.getElementById('avatar-scale-value') : null;
-  const library = await api?.get_avatar_library?.() || [
-    {kind:'3d', model:'astra-vrm', label:'Астра'},
-    {kind:'3d', model:'white-haired-girl', label:'White Haired Girl'},
-    {kind:'2.5d', model:'astra-portrait', label:'Астра · Параллакс'},
-    {kind:'2.5d', model:'kujira', label:'Kujira · LivLiv'},
-    {kind:'2d', model:'astra-vector', label:'Астра · Рисунок'},
-  ];
+  const library = await api?.get_avatar_library?.() || [WHITE, KUJIRA];
 
   const lipsync = new LipsyncController();
   const abortController = new AbortController();
@@ -42,7 +35,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   let cues = null;
   let customFile = null;
   let customLabel = '';
-  let state = { kind: '3d', pose: 'standing', ...(await api?.get_avatar?.() || {}) };
+  let state = { pose: 'standing', ...characterState(await api?.get_avatar?.()) };
   if (canvas.parentElement) canvas.parentElement.style.position = 'relative';
 
   function setFileNote(message = '', isError = false) {
@@ -120,7 +113,6 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   function formatStatus(nextState, loadedViewer) {
     const meta = loadedViewer.vrm?.meta;
     const name = customLabel || nextState.label || meta?.name || meta?.title || 'Астра';
-    if (nextState.kind === '2d') return 'Астра · 2D';
     if (nextState.kind === '2.5d') {
       return customFile ? `${name} · 2.5D (локальный файл)` : name + ' · 2.5D';
     }
@@ -156,19 +148,32 @@ export async function loadModelPreview(canvas, status, cueButtons) {
 
   function showChoices() {
     if (!models) return;
-    const choices = library.filter(item => item.kind === state.kind);
-    models.replaceChildren(...choices.map(item => new Option(item.label, item.model)));
-    const current = state.model || (state.custom && state.kind === '3d' ? 'white-haired-girl' : choices[0]?.model);
-    if (choices.some(item => item.model === current)) models.value = current;
-    models.disabled = choices.length < 2;
-    if (select) select.value = state.kind;
+    if (models.children.length !== library.length) {
+      models.replaceChildren(...library.map(item => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'avatar-choice';
+        button.dataset.model = item.model;
+        button.dataset.kind = item.kind;
+        const name = document.createElement('strong');
+        name.textContent = item.label;
+        const format = document.createElement('small');
+        format.textContent = item.kind === '3d' ? '3D · VRM' : item.model === 'kujira' ? '2.5D · LivLiv' : '2.5D · Портрет';
+        button.append(name, format);
+        return button;
+      }));
+    }
+    for (const button of models.children) {
+      button.setAttribute('aria-pressed', String(button.dataset.model === state.model && !customFile));
+    }
+    models.disabled = false;
   }
 
   async function choose(item) {
     if (!item || disposed) return;
     const prev = { state, customFile, customLabel };
-    if (select) select.disabled = true;
     if (models) models.disabled = true;
+    if (anchorSelect) anchorSelect.disabled = true;
     customFile = null;
     customLabel = '';
     setFileNote();
@@ -187,30 +192,29 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       setFileNote(error?.message || 'Не удалось сменить персонажа.', true);
       await load(state).catch(() => {});
     } finally {
-      if (select) select.disabled = false;
+      if (anchorSelect) anchorSelect.disabled = false;
       showChoices();
     }
   }
 
-  showChoices();
   try {
     await load(state);
   } catch (error) {
     // Without a model selector there is no recovery UI. Let the caller
     // handle the error once loadCharacter has released the failed viewer.
-    if (!models || state.kind === '2d') throw error;
-    state = { kind: '2d', model: 'astra-vector', pose: poseForModel(state.pose) };
+    const fallback = library.find(item => item.model !== state.model && [KUJIRA.model, WHITE.model].includes(item.model));
+    if (!models || !fallback) throw error;
+    state = { ...characterState(fallback), pose: poseForModel(state.pose, fallback.model) };
     await load(state);
-    showChoices();
-    setFileNote('Выбранную модель не удалось открыть. Показана встроенная Астра.', true);
+    setFileNote('Не удалось открыть выбранный файл. В предпросмотре показана ' + fallback.label + '.', true);
   }
-  models?.addEventListener('change', () => choose(library.find(item => item.model === models.value)), { signal });
-
-  if (select) {
-    select.value = state.kind || '3d';
-    select.disabled = false;
-    select.addEventListener('change', () => choose(library.find(item => item.kind === select.value)), { signal });
-  }
+  showChoices();
+  models?.addEventListener('click', event => {
+    const model = event.target.closest('button')?.dataset.model;
+    if (!model || models.disabled) return;
+    if (!customFile && model === state.model) return setFileNote();
+    choose(library.find(item => item.model === model));
+  }, { signal });
 
   if (fileInput) {
     if (api?.choose_avatar_file) fileInput.addEventListener('click', async event => {
@@ -229,56 +233,33 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       const file = fileInput.files?.[0];
       fileInput.value = '';
       if (!file || disposed) return;
-      const lower = (file.name || '').toLowerCase();
+      const previous = { customFile, customLabel };
+      if (models) models.disabled = true;
+      if (anchorSelect) anchorSelect.disabled = true;
+      fileInput.disabled = true;
       setFileNote('Проверка локального файла…');
       try {
         const buffer = await file.arrayBuffer();
-        const isVrm = lower.endsWith('.vrm') || (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp)$/i.test(lower));
-        if (isVrm) {
-          const meta = validateVrmBuffer(buffer);
-          const prevState = { ...state };
-          const prevFile = customFile;
-          const prevLabel = customLabel;
-          customFile = buffer;
-          customLabel = meta.title || file.name.replace(/\.vrm$/i, '');
-          state = { ...state, kind: '3d' };
-          if (select) select.value = '3d';
-          try {
-            await load(state);
-            setFileNote(`Загружен локальный VRM ${meta.version}: ${customLabel}`);
-          } catch (loadErr) {
-            setFileNote(loadErr?.message || 'Не удалось прочитать модель VRM.', true);
-            customFile = prevFile;
-            customLabel = prevLabel;
-            state = prevState;
-            if (select) select.value = prevState.kind;
-            await load(prevState).catch(() => {});
-            throw loadErr;
-          }
-        } else {
-          validateImageBuffer(buffer);
-          const prevState = { ...state };
-          const prevFile = customFile;
-          const prevLabel = customLabel;
-          customFile = new Blob([buffer], { type: file.type || 'image/png' });
-          customLabel = file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'Портрет 2.5D';
-          state = { ...state, kind: '2.5d' };
-          if (select) select.value = '2.5d';
-          try {
-            await load(state);
-            setFileNote(`Загружен локальный 2.5D портрет: ${customLabel}`);
-          } catch (loadErr) {
-            setFileNote(loadErr?.message || 'Не удалось прочитать портрет.', true);
-            customFile = prevFile;
-            customLabel = prevLabel;
-            state = prevState;
-            if (select) select.value = prevState.kind;
-            await load(prevState).catch(() => {});
-            throw loadErr;
-          }
+        const isVrm = /\.vrm$/i.test(file.name) || (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp)$/i.test(file.name));
+        const meta = isVrm ? validateVrmBuffer(buffer) : validateImageBuffer(buffer);
+        customFile = isVrm ? buffer : new Blob([buffer], { type: meta.mime });
+        customLabel = meta.title || file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'Портрет';
+        try {
+          // A browser-only preview never replaces the saved desktop choice.
+          await load({ kind: isVrm ? '3d' : '2.5d', pose: poseForModel(state.pose) });
+          setFileNote('Открыт локальный файл «' + customLabel + '».');
+        } catch (error) {
+          customFile = previous.customFile;
+          customLabel = previous.customLabel;
+          await load(state).catch(() => {});
+          throw error;
         }
       } catch (error) {
         setFileNote(error?.message || 'Файл повреждён или имеет неподдерживаемый формат.', true);
+      } finally {
+        if (anchorSelect) anchorSelect.disabled = false;
+        fileInput.disabled = false;
+        showChoices();
       }
     }, { signal });
   }
@@ -290,7 +271,9 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       customLabel = '';
       setFileNote('Возвращён встроенный персонаж.');
       try {
+        if (anchorSelect && state.anchor) anchorSelect.value = state.anchor;
         await load(state);
+        showChoices();
       } catch {
         status.textContent = 'Не удалось восстановить встроенного персонажа.';
       }

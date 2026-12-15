@@ -11,15 +11,12 @@ import struct
 from tempfile import NamedTemporaryFile
 
 
-KINDS = ("3d", "2.5d", "2d")
+KINDS = ("3d", "2.5d")
 CHUNK_BYTES = 768 * 1024
 EXTENSIONS = {".vrm": "3d", ".png": "2.5d", ".jpg": "2.5d", ".jpeg": "2.5d", ".webp": "2.5d"}
 BUILTINS = (
-    ("white-haired-girl", "3d", "White Haired Girl", "White_Haired_Girl.vrm"),
-    ("astra-vrm", "3d", "Астра", "astra_avatar.vrm"),
-    ("astra-portrait", "2.5d", "Астра · Параллакс", None),
-    ("kujira", "2.5d", "Kujira · LivLiv", None),
-    ("astra-vector", "2d", "Астра · Рисунок", None),
+    ("white-haired-girl", "3d", "White_Haired_Girl", "White_Haired_Girl.vrm"),
+    ("kujira", "2.5d", "Kujira", None),
 )
 
 
@@ -69,7 +66,8 @@ class AvatarLibrary:
                 yield {"model": "local-" + digest, "kind": EXTENSIONS[path.suffix],
                        "label": label, "size": path.stat().st_size}, path
 
-    def entries(self):
+    @staticmethod
+    def builtins():
         from .config import AVATAR_DIR, MODELS_DIR
         items = []
         for model, kind, label, filename in BUILTINS:
@@ -78,11 +76,22 @@ class AvatarLibrary:
             if model == "kujira" and not (AVATAR_DIR / "assets/characters/p01/model.json").is_file():
                 continue
             items.append(dict(model=model, kind=kind, label=label))
-        return items + [entry for entry, _ in self._local()]
+        return items
+
+    def preferred(self, kind="3d"):
+        """Never pick an arbitrary import when a built-in file is missing."""
+        items = self.builtins()
+        if not items:
+            raise ValueError("Не найдены файлы White_Haired_Girl и Kujira.")
+        kind = "2.5d" if kind == "2d" else kind
+        return next((item for item in items if item["kind"] == kind), items[0])
+
+    def entries(self):
+        return self.builtins() + [entry for entry, _ in self._local()]
 
     def resolve(self, kind, model):
         if kind not in KINDS:
-            raise ValueError("Выберите 2D, 2.5D или 3D.")
+            raise ValueError("Выберите 2.5D или 3D.")
         for item in self.entries():
             if item["kind"] == kind and (model is None or item["model"] == model):
                 return item

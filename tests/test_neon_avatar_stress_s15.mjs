@@ -9,28 +9,21 @@ import { edge, openEdge, until } from './dashboard_edge.mjs';
 const SHOTS_DIR = process.env.ASTRA_TEST_SHOTS_DIR || '';
 const HAS_WHITE_VRM = existsSync('ui/avatar/assets/models/White_Haired_Girl.vrm');
 
-const MODELS = [
-  { kind: '2d', model: 'astra-vector', custom: false },
-  { kind: '2.5d', model: 'astra-portrait', custom: false },
-  { kind: '2.5d', model: 'kujira', custom: false },
-  { kind: '3d', model: 'astra-vrm', custom: false },
-  ...(HAS_WHITE_VRM ? [{ kind: '3d', model: 'white-haired-girl', custom: true }] : []),
-];
+const KUJIRA = { kind: '2.5d', model: 'kujira', custom: false };
+const WHITE = { kind: '3d', model: 'white-haired-girl', custom: true };
+const MODELS = HAS_WHITE_VRM ? [KUJIRA, WHITE] : [KUJIRA];
+const BASELINE = MODELS.at(-1);
 
 const EMOTIONS = ['happy', 'sad', 'angry', 'surprised', 'neutral'];
 
 function expectedDomFor(entry) {
   if (entry.kind === '3d') return { canvases: 1, svgs: 1, outfits: 0, kujiraCanvases: 0 };
-  if (entry.kind === '2d') return { canvases: 2, svgs: 2, outfits: 1, kujiraCanvases: 0 };
-  if (entry.model === 'kujira') return { canvases: 2, svgs: 1, outfits: 0, kujiraCanvases: 1 };
-  return { canvases: 3, svgs: 1, outfits: 1, kujiraCanvases: 0 };
+  return { canvases: 2, svgs: 1, outfits: 0, kujiraCanvases: 1 };
 }
 
 function expectedPreviewDomFor(entry) {
   if (entry.kind === '3d') return { canvases: 1, svgs: 0, outfits: 0, kujiraCanvases: 0 };
-  if (entry.kind === '2d') return { canvases: 2, svgs: 1, outfits: 1, kujiraCanvases: 0 };
-  if (entry.model === 'kujira') return { canvases: 2, svgs: 0, outfits: 0, kujiraCanvases: 1 };
-  return { canvases: 3, svgs: 0, outfits: 1, kujiraCanvases: 0 };
+  return { canvases: 2, svgs: 0, outfits: 0, kujiraCanvases: 1 };
 }
 
 function percentile(values, p) {
@@ -109,7 +102,7 @@ function overlayFixture() {
     contextsCreated: { '2d': 0, webgl: 0, webgl2: 0, other: 0 },
     contextLost: [],
     contextRestored: [],
-    currentAvatar: { kind: '2d', model: 'astra-vector', custom: false },
+    currentAvatar: { kind: '2.5d', model: 'kujira', custom: false },
     overlayState: { anchor: 'free', pose: 'standing', visible: true, direction: -1, hotkey: 'Alt+Z' },
     visemeSeq: 0,
   };
@@ -290,14 +283,11 @@ function dashboardFixture() {
     rafDraws: 0,
     contextsCreated: { '2d': 0, webgl: 0, webgl2: 0, other: 0 },
     contextLost: [],
-    currentAvatar: { kind: '2d', model: 'astra-vector', custom: false, pose: 'standing' },
+    currentAvatar: { kind: '2.5d', model: 'kujira', custom: false, pose: 'standing' },
     overlayState: { anchor: 'free', pose: 'standing', visible: true, scale: 100, hotkey: 'Alt+Z' },
     library: [
-      { kind: '3d', model: 'astra-vrm', label: 'Астра' },
-      { kind: '3d', model: 'white-haired-girl', label: 'White Haired Girl' },
-      { kind: '2.5d', model: 'astra-portrait', label: 'Астра · Параллакс' },
-      { kind: '2.5d', model: 'kujira', label: 'Kujira · LivLiv' },
-      { kind: '2d', model: 'astra-vector', label: 'Астра · Рисунок' },
+      { kind: '3d', model: 'white-haired-girl', label: 'White_Haired_Girl' },
+      { kind: '2.5d', model: 'kujira', label: 'Kujira' },
     ],
   };
 
@@ -502,12 +492,9 @@ test('Overlay avatar · 30 sequential switches, poses/emotions/hide-restore, rap
   await setPhase('cold');
   const coldSnapshot = await collectGcSnapshot(command, evaluate, 'cold-initial');
 
-  // 2. Warmup: 1 complete cycle across all available models, ending on 3d/astra-vrm
+  // 2. Always sample the same last available model after full cycles.
   await setPhase('warmup');
-  const warmupOrder = [
-    ...MODELS.filter((m) => m.model !== 'astra-vrm'),
-    MODELS.find((m) => m.model === 'astra-vrm'),
-  ];
+  const warmupOrder = MODELS;
   const warmupTimings = [];
   for (const entry of warmupOrder) {
     const ms = await switchViaWsAndMeasure(entry, 'standing');
@@ -524,9 +511,9 @@ test('Overlay avatar · 30 sequential switches, poses/emotions/hide-restore, rap
     await wait(120);
     await shot(`overlay-warmup-${entry.model}`);
   }
-  const warmupBaseline = await collectGcSnapshot(command, evaluate, 'after-warmup-astra-vrm');
+  const warmupBaseline = await collectGcSnapshot(command, evaluate, 'after-warmup-'+BASELINE.model);
 
-  // 3. 30 sequential switches (6 full cycles across all 5 models, each cycle ending on 3d/astra-vrm)
+  // 3. Thirty switches over the full available catalogue.
   await setPhase('stress-30');
   const stressSchedule = [];
   while (stressSchedule.length < 30) {
@@ -600,7 +587,7 @@ test('Overlay avatar · 30 sequential switches, poses/emotions/hide-restore, rap
       outfits: st.outfits,
     });
 
-    // Periodic GC memory checkpoints on the exact same model (3d/astra-vrm at steps 10, 20, 30)
+    // Check memory after complete cycles on the same model.
     if (i === 9 || i === 19 || i === 29) {
       memoryCheckpoints.push(await collectGcSnapshot(command, evaluate, `after-switch-${i + 1}-${entry.model}`));
     }
@@ -609,9 +596,13 @@ test('Overlay avatar · 30 sequential switches, poses/emotions/hide-restore, rap
   // 4. Dedicated hidden-window draw-stop verification (all 3 mechanisms: overlayHidden, document.hidden, fullscreen)
   await setPhase('hidden-render-stop');
   const hideChecks = [];
-  for (const target of [MODELS.find((m) => m.model === 'astra-vrm'), MODELS.find((m) => m.model === 'kujira')]) {
+  for (const target of [...MODELS].reverse()) {
     await switchViaWsAndMeasure(target, 'walking');
     await wsSend({ type: 'avatar.overlay', anchor: 'walk', pose: 'walking', visible: true });
+    // First draw can include shader compilation. Verify that draw starts,
+    // then measure the running renderer for the original 260 ms interval.
+    const beforeFirstFrame = await evaluate('window.__qa.drawCount');
+    await until(() => evaluate(`window.__qa.drawCount >= ${beforeFirstFrame} + 2`), target.model+' initial frames', 4000);
     const visStart = await evaluate('window.__qa.drawCount');
     await wait(260);
     const visDraws = (await evaluate('window.__qa.drawCount')) - visStart;
@@ -646,18 +637,7 @@ test('Overlay avatar · 30 sequential switches, poses/emotions/hide-restore, rap
 
   // 5. Rapid switching burst (verify last selected model wins + measure queue behavior)
   await setPhase('rapid-burst');
-  const burst1 = [
-    MODELS[0], // 2d
-    MODELS[3], // astra-vrm
-    MODELS[2], // kujira
-    MODELS[1], // astra-portrait
-    ...(HAS_WHITE_VRM ? [MODELS[4]] : []), // white-haired-girl
-    MODELS[0], // 2d
-    MODELS[2], // kujira
-    MODELS[3], // astra-vrm
-    MODELS[1], // astra-portrait
-    HAS_WHITE_VRM ? MODELS[4] : MODELS[2], // winner 1
-  ];
+  const burst1 = Array.from({length:10}, (_,i) => MODELS[i % MODELS.length]);
   const burst1Winner = burst1.at(-1);
   const beforeBurstExec = await evaluate('window.__qa.switchExecutions.length');
   const burst1Ms = await evaluate(`(async () => {
@@ -689,7 +669,7 @@ test('Overlay avatar · 30 sequential switches, poses/emotions/hide-restore, rap
   await shot('overlay-rapid-burst-1-winner');
 
   // Second rapid burst ending on Kujira (WebGL2 LivLiv) with 15ms staggered arrival
-  const burst2 = [MODELS[3], MODELS[0], MODELS[1], MODELS[2], MODELS[3], MODELS[2]];
+  const burst2 = [BASELINE, KUJIRA, BASELINE, KUJIRA, BASELINE, KUJIRA];
   const burst2Winner = burst2.at(-1);
   const beforeBurst2Exec = await evaluate('window.__qa.switchExecutions.length');
   const burst2Ms = await evaluate(`(async () => {
@@ -739,7 +719,7 @@ test('Overlay avatar · 30 sequential switches, poses/emotions/hide-restore, rap
   assert.equal(err6a.svgs, 1, '6a no leftover svgs');
   assert.equal(err6a.outfits, 0, '6a no leftover outfits');
   await shot('overlay-corrupt-vrm-error');
-  const rec6aMs = await switchViaWsAndMeasure(MODELS[2], 'standing'); // kujira
+  const rec6aMs = await switchViaWsAndMeasure(KUJIRA, 'standing'); // kujira
   const rec6a = await inspectDomAndState();
   assert.equal(rec6a.isReady, true, '6a recovery ready');
   assert.equal(rec6a.lastError, null, '6a recovery cleared _lastError');
@@ -756,12 +736,12 @@ test('Overlay avatar · 30 sequential switches, poses/emotions/hide-restore, rap
   assert.ok(err6b.lastError && err6b.lastError.length > 0, '6b should record _lastError');
   assert.equal(err6b.canvases, 1, '6b no leftover canvases');
   assert.equal(err6b.svgs, 1, '6b no leftover svgs');
-  const rec6bMs = await switchViaWsAndMeasure(MODELS[3], 'walking'); // astra-vrm
+  const rec6bMs = await switchViaWsAndMeasure(BASELINE, 'walking'); // baseline
   const rec6b = await inspectDomAndState();
   assert.equal(rec6b.isReady, true, '6b recovery ready');
   assert.equal(rec6b.lastError, null, '6b recovery cleared _lastError');
-  assert.equal(rec6b.model, 'astra-vrm');
-  corruptResults.push({ case: 'valid-header-corrupt-body-vrm', error: err6b.lastError, recoveredTo: '3d/astra-vrm', recoveryMs: rec6bMs });
+  assert.equal(rec6b.model, BASELINE.model);
+  corruptResults.push({ case: 'valid-header-corrupt-body-vrm', error: err6b.lastError, recoveredTo: BASELINE.kind+'/'+BASELINE.model, recoveryMs: rec6bMs });
 
   // 6c: Valid PNG header with corrupt image body (fails in createImageBitmap)
   await evaluate(`(async () => {
@@ -774,12 +754,12 @@ test('Overlay avatar · 30 sequential switches, poses/emotions/hide-restore, rap
   assert.ok(err6c.lastError && err6c.lastError.length > 0, '6c should record _lastError');
   assert.equal(err6c.canvases, 1, '6c no leftover canvases');
   assert.equal(err6c.svgs, 1, '6c no leftover svgs');
-  const rec6cMs = await switchViaWsAndMeasure(MODELS[0], 'standing'); // 2d
+  const rec6cMs = await switchViaWsAndMeasure(KUJIRA, 'standing'); // Kujira
   const rec6c = await inspectDomAndState();
   assert.equal(rec6c.isReady, true, '6c recovery ready');
   assert.equal(rec6c.lastError, null);
-  assert.equal(rec6c.model, 'astra-vector');
-  corruptResults.push({ case: 'valid-header-corrupt-png-25d', error: err6c.lastError, recoveredTo: '2d/astra-vector', recoveryMs: rec6cMs });
+  assert.equal(rec6c.model, 'kujira');
+  corruptResults.push({ case: 'valid-header-corrupt-png-25d', error: err6c.lastError, recoveredTo: '2.5d/kujira', recoveryMs: rec6cMs });
 
   // 6d: Truncated local-library chunk over bridge
   await evaluate(`(async () => {
@@ -794,25 +774,25 @@ test('Overlay avatar · 30 sequential switches, poses/emotions/hide-restore, rap
   assert.equal(err6d.isReady, false, '6d should not be ready');
   assert.ok(err6d.lastError && err6d.lastError.includes('Неполный файл'), `6d expected chunk error, got ${err6d.lastError}`);
   assert.equal(err6d.canvases, 1, '6d no leftover canvases');
-  const rec6dMs = await switchViaWsAndMeasure(MODELS[3], 'standing'); // back to astra-vrm for final GC snapshot
+  const rec6dMs = await switchViaWsAndMeasure(BASELINE, 'standing'); // back to baseline for final GC snapshot
   const rec6d = await inspectDomAndState();
   assert.equal(rec6d.isReady, true, '6d recovery ready');
   assert.equal(rec6d.lastError, null);
-  assert.equal(rec6d.model, 'astra-vrm');
+  assert.equal(rec6d.model, BASELINE.model);
   await wait(140);
   await shot('overlay-post-error-recovery');
-  corruptResults.push({ case: 'truncated-local-chunk', error: err6d.lastError, recoveredTo: '3d/astra-vrm', recoveryMs: rec6dMs });
+  corruptResults.push({ case: 'truncated-local-chunk', error: err6d.lastError, recoveredTo: BASELINE.kind+'/'+BASELINE.model, recoveryMs: rec6dMs });
 
   // 7. Post-error GC snapshot + extra 5-model cooldown cycle to separate steady-state leak from one-time JIT/engine caches
   await setPhase('post-error-gc');
-  const postErrorSnapshot = await collectGcSnapshot(command, evaluate, 'post-error-astra-vrm');
+  const postErrorSnapshot = await collectGcSnapshot(command, evaluate, 'post-error-'+BASELINE.model);
   memoryCheckpoints.push(postErrorSnapshot);
 
   await setPhase('cooldown-5');
   for (const entry of warmupOrder) {
     await switchViaWsAndMeasure(entry, 'standing');
   }
-  const finalSnapshot = await collectGcSnapshot(command, evaluate, 'cooldown-final-astra-vrm');
+  const finalSnapshot = await collectGcSnapshot(command, evaluate, 'cooldown-final-'+BASELINE.model);
   memoryCheckpoints.push(finalSnapshot);
 
   // Collect telemetry & verify zero unhandled exceptions / external requests / main-canvas WebGL context loss
@@ -943,9 +923,10 @@ test('Dashboard model preview (model_preview.mjs) · UI switches, rapid hide/sho
   await navigate('dashboard/dashboard.html');
   await until(() => evaluate('window.__qa.sockets.length > 0'), 'mock dashboard ws');
   await evaluate(`window.__qa.sockets.at(-1).open(); window.__qa.sockets.at(-1).receive({ type: 'ready' })`);
+  if (!HAS_WHITE_VRM) await evaluate("window.__qa.library=window.__qa.library.filter(item=>item.kind!=='3d')");
   await click('[data-tab="model"]');
   await until(() => evaluate('document.querySelector(".tab-pane.active")?.id === "tab-model"'), 'model tab active');
-  await until(() => evaluate('!document.getElementById("avatar-kind").disabled && !document.querySelector("#model-preview-cues button").disabled'), 'preview controls ready');
+  await until(() => evaluate('!document.getElementById("avatar-model").disabled && !document.querySelector("#model-preview-cues button").disabled'), 'preview controls ready');
 
   const previewDom = () => evaluate(`(() => {
     const box = document.querySelector('.model-preview');
@@ -954,9 +935,8 @@ test('Dashboard model preview (model_preview.mjs) · UI switches, rapid hide/sho
       svgs: box ? box.querySelectorAll('svg').length : -1,
       outfits: box ? box.querySelectorAll('.avatar-outfit').length : -1,
       mainCanvasVisibility: document.getElementById('model-preview-canvas')?.style.visibility || '',
-      kindVal: document.getElementById('avatar-kind')?.value || '',
-      kindDisabled: document.getElementById('avatar-kind')?.disabled,
-      modelVal: document.getElementById('avatar-model')?.value || '',
+      kindVal: document.querySelector('#avatar-model [aria-pressed=true]')?.dataset.kind || '',
+      modelVal: document.querySelector('#avatar-model [aria-pressed=true]')?.dataset.model || '',
       modelDisabled: document.getElementById('avatar-model')?.disabled,
       status: document.getElementById('model-preview-status')?.textContent?.trim() || '',
       feedback: document.getElementById('avatar-file-feedback')?.textContent?.trim() || '',
@@ -966,33 +946,16 @@ test('Dashboard model preview (model_preview.mjs) · UI switches, rapid hide/sho
 
   async function selectModelViaUi(entry) {
     const t0 = Date.now();
-    await evaluate(`(() => {
-      const kindEl = document.getElementById('avatar-kind');
-      const modelEl = document.getElementById('avatar-model');
-      if (kindEl.value !== ${JSON.stringify(entry.kind)}) {
-        kindEl.value = ${JSON.stringify(entry.kind)};
-        kindEl.dispatchEvent(new Event('change', { bubbles: true }));
-      } else if (modelEl.value !== ${JSON.stringify(entry.model)}) {
-        modelEl.value = ${JSON.stringify(entry.model)};
-        modelEl.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-    })()`);
-    await until(() => evaluate(`!document.getElementById('avatar-kind').disabled`), `kind switch settled (${entry.kind})`);
-    const curModel = await evaluate(`document.getElementById('avatar-model').value`);
-    if (curModel !== entry.model) {
-      await evaluate(`(() => {
-        const modelEl = document.getElementById('avatar-model');
-        modelEl.value = ${JSON.stringify(entry.model)};
-        modelEl.dispatchEvent(new Event('change', { bubbles: true }));
-      })()`);
-      await until(() => evaluate(`!document.getElementById('avatar-kind').disabled`), `model switch settled (${entry.model})`);
-    }
+    const selector = '#avatar-model [data-model="'+entry.model+'"]';
+    await click(selector);
+    await until(() => evaluate(`!document.getElementById('avatar-model').disabled &&
+      document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-pressed') === 'true'`), 'choose '+entry.model);
     return Date.now() - t0;
   }
 
-  // 1. Cycle through all 5 models via UI selects + check DOM counts
+  // 1. Cycle through all available model buttons and check DOM counts.
   const uiSwitchTimings = [];
-  for (const entry of [MODELS[1], MODELS[2], MODELS[3], ...(HAS_WHITE_VRM ? [MODELS[4]] : []), MODELS[0]]) {
+  for (const entry of [...MODELS].reverse()) {
     const ms = await selectModelViaUi(entry);
     const dom = await previewDom();
     const exp = expectedPreviewDomFor(entry);
@@ -1037,13 +1000,11 @@ test('Dashboard model preview (model_preview.mjs) · UI switches, rapid hide/sho
 
   // Switch back to model tab & test rapid hide-during-load race
   await click('[data-tab="model"]');
-  await until(() => evaluate(`!document.getElementById('avatar-kind').disabled && document.querySelectorAll('.model-preview canvas').length >= 1`), 'preview reloaded');
+  await until(() => evaluate(`!document.getElementById('avatar-model').disabled && document.querySelectorAll('.model-preview canvas').length >= 1`), 'preview reloaded');
 
   // Trigger a heavy 3D load and immediately switch tabs away and back rapidly
   const rapidTabRace = await evaluate(`(async () => {
-    const kindEl = document.getElementById('avatar-kind');
-    kindEl.value = '3d';
-    kindEl.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('#avatar-model button').click();
     await new Promise(r => setTimeout(r, 10));
     document.querySelector('[data-tab="home"]').click();
     await new Promise(r => setTimeout(r, 15));
@@ -1055,7 +1016,7 @@ test('Dashboard model preview (model_preview.mjs) · UI switches, rapid hide/sho
     return true;
   })()`);
   assert.equal(rapidTabRace, true);
-  await until(() => evaluate(`!document.getElementById('avatar-kind').disabled && !document.querySelector('#model-preview-cues button').disabled`), 'after rapid tab race settled', 15000);
+  await until(() => evaluate(`!document.getElementById('avatar-model').disabled && !document.querySelector('#model-preview-cues button').disabled`), 'after rapid tab race settled', 15000);
   await wait(250);
   const afterTabRace = await previewDom();
   // Ensure DOM isn't duplicated and main canvas visibility is sane
@@ -1064,7 +1025,7 @@ test('Dashboard model preview (model_preview.mjs) · UI switches, rapid hide/sho
 
   // 4. Test corrupted file uploads via #avatar-file-input (both bad magic VRM and corrupt PNG body) -> rollback + switch still works
   await evaluate('window.__qa.phase = "corrupt-upload"');
-  await selectModelViaUi(MODELS[3]); // start from 3d/astra-vrm
+  await selectModelViaUi(BASELINE);
   await evaluate(`(() => {
     const input = document.getElementById('avatar-file-input');
     const dt = new DataTransfer();
@@ -1075,7 +1036,7 @@ test('Dashboard model preview (model_preview.mjs) · UI switches, rapid hide/sho
   await until(() => evaluate(`document.getElementById('avatar-file-feedback').dataset.tone === 'error'`), 'corrupt VRM feedback');
   const afterBadVrm = await previewDom();
   assert.equal(afterBadVrm.feedbackTone, 'error');
-  assert.equal(afterBadVrm.canvases, 1, 'corrupt VRM kept valid 3D canvas clean');
+  assert.equal(afterBadVrm.canvases, expectedPreviewDomFor(BASELINE).canvases, 'corrupt VRM kept the active preview clean');
 
   // Corrupt PNG (valid magic header, broken body — fails in createImageBitmap after validateImageBuffer)
   const badPngT0 = Date.now();
@@ -1097,14 +1058,14 @@ test('Dashboard model preview (model_preview.mjs) · UI switches, rapid hide/sho
   const corruptPngRollbackMs = Date.now() - badPngT0;
   const afterBadPng = await previewDom();
   assert.equal(afterBadPng.feedbackTone, 'error');
-  assert.equal(afterBadPng.canvases, 1, 'corrupt PNG rollback restored 3D preview cleanly');
+  assert.equal(afterBadPng.canvases, expectedPreviewDomFor(BASELINE).canvases, 'corrupt PNG rollback restored the active preview');
   await shot('dashboard-preview-corrupt-feedback');
 
   // Verify switching to another model after error works cleanly
   await evaluate('window.__qa.phase = "post-corrupt-switch"');
-  const recoverMs = await selectModelViaUi(MODELS[2]); // kujira
+  const recoverMs = await selectModelViaUi(KUJIRA); // kujira
   const afterRecover = await previewDom();
-  const expKujira = expectedPreviewDomFor(MODELS[2]);
+  const expKujira = expectedPreviewDomFor(KUJIRA);
   assert.equal(afterRecover.kindVal, '2.5d');
   assert.equal(afterRecover.modelVal, 'kujira');
   assert.equal(afterRecover.canvases, expKujira.canvases);

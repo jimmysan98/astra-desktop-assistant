@@ -202,7 +202,7 @@ def test_s13_constructor_default_provider_none_and_user_config_isolation(tmp_pat
     assert _APP_CONFIG_MOD.USER_CONFIG_FILE.parent == tmp_path
     assert voice_access.USER_CONFIG_FILE.parent == tmp_path
     assert svc_default_root.profile == DEFAULT
-    assert svc_default_root.avatar == "3d"
+    assert svc_default_root.avatar == ("3d" if (_APP_CONFIG_MOD.MODELS_DIR / "White_Haired_Girl.vrm").is_file() else "2.5d")
     assert svc_default_root.commands == {normalize(EXAMPLE["phrase"]): EXAMPLE}
 
 
@@ -355,7 +355,7 @@ def test_restart_persists_profile_avatar_and_russian_commands(tmp_path, monkeypa
     svc.save(profile=profile, commands=commands, avatar="2d")
 
     restarted = AssistantServices(root=tmp_path)
-    assert restarted.avatar == "2d"
+    assert (restarted.avatar, restarted.avatar_model) == ("2.5d", "kujira")
     assert restarted.profile == profile
     assert restarted.commands == {
         "покажи статус": commands[0],
@@ -393,7 +393,7 @@ def test_restart_migrates_legacy_local_provider_and_survives_corrupt_json(tmp_pa
     assert migrated.profile["provider"] == "none"
     assert migrated.profile["model"] == ""
     assert migrated.profile["name"] == "Олег"
-    assert migrated.avatar == "2d"
+    assert (migrated.avatar, migrated.avatar_model) == ("2.5d", "kujira")
     assert "моя фраза" in migrated.commands
 
     # Corrupt JSON does not crash startup and clears commands safely

@@ -62,17 +62,13 @@ class DesktopAPI:
     def get_avatar(self):
         if not getattr(self, "_runtime", None):
             return {"kind": "3d", "custom": False}
-        from .config import MODELS_DIR
         svc = self._runtime.services
         with svc.lock:
-            state = {"kind": svc.avatar, "custom": svc.avatar == "3d" and (MODELS_DIR / "White_Haired_Girl.vrm").is_file()}
-            if svc.avatar_model:
-                try:
-                    entry = svc.avatars.resolve(svc.avatar, svc.avatar_model)
-                except (ValueError, OSError):
-                    return state
-                state.update(entry, custom=entry["model"] == "white-haired-girl")
-            return state
+            try:
+                entry = svc.avatars.resolve(svc.avatar, svc.avatar_model)
+            except (ValueError, OSError):
+                entry = svc.avatars.preferred(svc.avatar)
+            return {**entry, "custom": entry["model"] == "white-haired-girl"}
 
     def get_avatar_library(self):
         if not getattr(self, "_runtime", None):

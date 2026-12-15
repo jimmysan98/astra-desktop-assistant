@@ -12,6 +12,7 @@ import test from 'node:test';
 
 const edge = process.env.ASTRA_TEST_EDGE_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const ui = fileURLToPath(new URL('../ui/', import.meta.url));
+const hasWhite = existsSync(join(ui,'avatar/assets/models/White_Haired_Girl.vrm'));
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 
 async function until(read, label, timeout = 12000) {
@@ -92,7 +93,7 @@ async function startBrowser(profile, t) {
   return { command, events };
 }
 
-test('Frame local 3D and SVG avatars in isolated Edge', { skip: !existsSync(edge), timeout: 90000 }, async (t) => {
+test('Frame local 3D and Kujira avatars in isolated Edge', { skip: !existsSync(edge), timeout: 90000 }, async (t) => {
   const server = createServer(async (request, response) => {
     if (request.url === '/ui/avatar/test.html') {
       response.writeHead(200, { 'content-type': 'text/html' });
@@ -147,7 +148,7 @@ test('Frame local 3D and SVG avatars in isolated Edge', { skip: !existsSync(edge
     return metrics;
   }
 
-  for (const name of ['astra_avatar', 'White_Haired_Girl']) {
+  for (const name of hasWhite ? ['White_Haired_Girl'] : []) {
     console.log(name, JSON.stringify(await evaluate('openModel(' + JSON.stringify(name) + ')')));
     await inspect("frame('sitting')");
     await evaluate("viewer.renderer.setPixelRatio(1.25);viewer.options.maxPixelRatio=1.25;Object.defineProperty(window, 'devicePixelRatio',{value:1.25,configurable:true});null");
@@ -158,11 +159,11 @@ test('Frame local 3D and SVG avatars in isolated Edge', { skip: !existsSync(edge
 
   // Verify 2.5D layered parallax renderer, 32-byte <BBHI6f lipsync, AvatarCues, sitting pose, and clean dispose()
   const p25d = await evaluate(`(async () => {
-    const { Portrait25DViewer } = await import('./portrait25d_viewer.mjs');
+    const { LivLivViewer } = await import('./livliv_viewer.mjs');
     const { AvatarCues } = await import('./avatar_motion.mjs');
     const { LipsyncController } = await import('./lipsync.js');
     const canvas = document.querySelector('canvas');
-    const viewer = new Portrait25DViewer(canvas);
+    const viewer = new LivLivViewer(canvas);
     const vrm = await viewer.loadModel();
     const cues = new AvatarCues(vrm);
     const lipsync = new LipsyncController();
@@ -210,7 +211,8 @@ test('Frame local 3D and SVG avatars in isolated Edge', { skip: !existsSync(edge
     } catch {
       rejectedCorrupt = true;
     }
-    const resp = await fetch('./assets/models/astra_avatar.vrm');
+    if (!${hasWhite}) { viewer.dispose(); return { rejectedCorrupt, ok:null }; }
+    const resp = await fetch('./assets/models/White_Haired_Girl.vrm');
     const buf = await resp.arrayBuffer();
     const vrm = await viewer.loadBuffer(buf);
     const ok = Boolean(vrm?.humanoid);
@@ -218,7 +220,7 @@ test('Frame local 3D and SVG avatars in isolated Edge', { skip: !existsSync(edge
     return { rejectedCorrupt, ok };
   })()`);
   assert.equal(customVrmCheck.rejectedCorrupt, true);
-  assert.equal(customVrmCheck.ok, true);
+  assert.equal(customVrmCheck.ok, hasWhite ? true : null);
 });
 
 test('validateVrmBuffer and validateImageBuffer enforce GLB v2 + VRM + no-remote-URI rules', async () => {
@@ -242,7 +244,7 @@ test('validateVrmBuffer and validateImageBuffer enforce GLB v2 + VRM + no-remote
   };
 
   // Bundled local VRM assets must pass validation
-  for (const fname of ['astra_avatar.vrm', 'White_Haired_Girl.vrm']) {
+  for (const fname of hasWhite ? ['White_Haired_Girl.vrm'] : []) {
     const fileBytes = await readFile(join(ui, 'avatar/assets/models', fname));
     const meta = validateVrmBuffer(fileBytes);
     assert.ok(['0.0', '1.0'].includes(meta.version));
@@ -285,7 +287,6 @@ test('validateVrmBuffer and validateImageBuffer enforce GLB v2 + VRM + no-remote
 
 // Runs in a local fixture without the application bridge, settings, or a user profile.
 async function prepareScene() {
-  const { VectorViewer } = await import('./vector_viewer.mjs');
   const { VRMViewer } = await import('./vrm_viewer.js');
   const { AvatarCues } = await import('./avatar_motion.mjs');
   const { Box3, Vector3 } = await import('three');
@@ -302,7 +303,7 @@ async function prepareScene() {
     return JSON.stringify(points);
   };
   window.openModel = async (name) => {
-    window.viewer = name === '2d' ? new VectorViewer(canvas) : new VRMViewer(canvas);
+    window.viewer = new VRMViewer(canvas);
     const vrm = await viewer.loadModel('./assets/models/' + name + '.vrm');
     window.cues = new AvatarCues(vrm);
     for (let i=0; i<45; i++) viewer.vrm.update?.(1/60);

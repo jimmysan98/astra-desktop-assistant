@@ -126,7 +126,7 @@ def check_windows(plate, avatar):
                 return
         raise AssertionError(f"Окно не приняло ожидаемое положение {box}")
 
-    entries = [("2.5d", "kujira"), ("2.5d", "astra-portrait"), ("2d", "astra-vector"), ("3d", "astra-vrm")]
+    entries = [("2.5d", "kujira")]
     if (ROOT / "ui/avatar/assets/models/White_Haired_Girl.vrm").is_file():
         entries.append(("3d", "white-haired-girl"))
     for kind, model in entries:

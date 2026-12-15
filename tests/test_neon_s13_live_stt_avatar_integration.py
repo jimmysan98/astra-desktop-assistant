@@ -284,10 +284,11 @@ def test_s13_defect_live_vosk_close_must_release_model_reference(tmp_path, monke
 # 2. 3D VRM Assets & 2D/3D Avatar + DesktopAPI Contracts
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("model_name", ["astra_avatar.vrm", "White_Haired_Girl.vrm"])
+@pytest.mark.parametrize("model_name", ["White_Haired_Girl.vrm"])
 def test_vrm_models_have_valid_glb_bones_presets_and_zero_external_uris(model_name):
     model_path = ROOT / "ui" / "avatar" / "assets" / "models" / model_name
-    assert model_path.is_file()
+    if not model_path.is_file():
+        pytest.skip("Personal White_Haired_Girl is not distributed")
     raw = model_path.read_bytes()
     magic, version, total_len = struct.unpack_from("<4sII", raw, 0)
     assert magic == b"glTF" and version == 2 and total_len == len(raw)
@@ -320,13 +321,15 @@ def test_desktop_api_avatar_discovery_gestures_and_offline_viewer_safety(tmp_pat
         api._runtime = rt
         rt.start()
         try:
-            # Default bundled White_Haired_Girl.vrm present -> custom=True
+            # The personal model is optional in a fresh checkout.
             state = api.get_avatar()
-            assert state == {"kind": "3d", "custom": True}
+            has_white = (_APP_CONFIG_MOD.MODELS_DIR / "White_Haired_Girl.vrm").is_file()
+            assert state["model"] == ("white-haired-girl" if has_white else "kujira")
+            assert state["custom"] == has_white
 
             # When MODELS_DIR lacks White_Haired_Girl.vrm -> custom=False
             monkeypatch.setattr(_APP_CONFIG_MOD, "MODELS_DIR", tmp_path)
-            assert api.get_avatar() == {"kind": "3d", "custom": False}
+            assert api.get_avatar()["model"] == "kujira" and api.get_avatar()["custom"] is False
 
             # Verify valid gesture emission pairs don't collide cleanly like set_avatar
             for emo in ("happy", "sad", "angry", "surprised", "neutral"):
@@ -338,10 +341,10 @@ def test_desktop_api_avatar_discovery_gestures_and_offline_viewer_safety(tmp_pat
             rt.close()
 
     char_js = (ROOT / "ui" / "avatar" / "character.mjs").read_text("utf-8")
-    assert "White_Haired_Girl.vrm" in char_js and "astra_avatar.vrm" in char_js
+    assert "White_Haired_Girl.vrm" in char_js and "astra_avatar.vrm" not in char_js
     assert not re.search(r"https?://", char_js)
 
-    vec_js = (ROOT / "ui" / "avatar" / "vector_viewer.mjs").read_text("utf-8")
+    vec_js = (ROOT / "ui" / "avatar" / "livliv_viewer.mjs").read_text("utf-8")
     external_urls = [u for u in re.findall(r"https?://[^\s'\"`]+", vec_js) if not u.startswith("http://www.w3.org/")]
     assert external_urls == []
 

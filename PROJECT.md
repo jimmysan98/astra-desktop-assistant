@@ -92,7 +92,7 @@ astra_assistant/
 │   │   ├── style.css
 │   │   └── assets/
 │   │       └── models/
-│   │           └── astra_avatar.vrm # Drop-in VRM model asset
+│   │           └── White_Haired_Girl.vrm # Optional personal model, omitted from source control
 │   ├── dashboard/                  # Dashboard main window
 │   │   ├── dashboard.html
 │   │   ├── dashboard.js            # Widget state & bridge interactions

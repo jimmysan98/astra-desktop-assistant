@@ -3,6 +3,16 @@
 export { validateImageBuffer, validateVrmBuffer } from './avatar_validator.mjs';
 import { poseForModel, validPose } from './locomotion.mjs';
 
+export const KUJIRA = Object.freeze({ kind:'2.5d', model:'kujira', label:'Kujira', custom:false });
+export const WHITE = Object.freeze({ kind:'3d', model:'white-haired-girl', label:'White_Haired_Girl', custom:true });
+
+export function characterState(state) {
+  if (state?.customFile || /^local-[a-f0-9]{64}$/.test(state?.model)) return state;
+  const entry = state?.kind === '3d' && (state?.model === WHITE.model || state?.custom === true)
+    ? WHITE : KUJIRA;
+  return { ...state, ...entry };
+}
+
 async function localAsset(state) {
   if (state.customFile) return state.customFile;
   if (!/^local-[a-f0-9]{64}$/.test(state.model)) return null;
@@ -23,13 +33,11 @@ async function localAsset(state) {
 }
 
 export async function loadCharacter(canvas, state = {}, preview = false) {
-  const kind = state.kind === '2d' ? '2d' : state.kind === '2.5d' ? '2.5d' : '3d';
+  state = characterState(state);
+  const kind = state.kind === '2.5d' ? '2.5d' : '3d';
   const customFile = await localAsset(state);
   let viewer;
-  if (kind === '2d') {
-    const { VectorViewer } = await import('./vector_viewer.mjs');
-    viewer = new VectorViewer(canvas);
-  } else if (kind === '2.5d' && state.model === 'kujira' && !customFile) {
+  if (kind === '2.5d' && state.model === 'kujira' && !customFile) {
     const { LivLivViewer } = await import('./livliv_viewer.mjs');
     viewer = new LivLivViewer(canvas);
   } else if (kind === '2.5d') {
@@ -42,26 +50,16 @@ export async function loadCharacter(canvas, state = {}, preview = false) {
 
   try {
     let vrm;
-    if (kind === '2d') {
-      vrm = await viewer.loadModel();
-    } else if (kind === '2.5d') {
-      vrm = await viewer.loadModel(customFile);
-    } else if (customFile) {
+    if (kind === '2.5d' || customFile) {
       vrm = await viewer.loadModel(customFile);
     } else {
-      const white = state.model === 'white-haired-girl' || (!state.model && state.custom === true);
-      const name = white ? 'White_Haired_Girl.vrm' : 'astra_avatar.vrm';
-      const url = new URL('./assets/models/' + name, import.meta.url);
+      const url = new URL('./assets/models/White_Haired_Girl.vrm', import.meta.url);
       vrm = await viewer.loadModel(url.href);
     }
     if (kind === '3d' && !vrm?.humanoid) throw new Error('VRM skeleton unavailable');
     viewer.kind = kind;
     viewer.model = state.model || null;
     viewer.direction = state.direction === -1 ? -1 : 1;
-    if (kind !== '3d' && !customFile && state.model !== 'kujira') {
-      const { dressPortrait } = await import('./illustrated_body.mjs');
-      dressPortrait(viewer);
-    }
     if (validPose(state.pose)) viewer.setPose?.(poseForModel(state.pose, customFile ? null : viewer.model));
     return viewer;
   } catch (error) {

@@ -80,19 +80,22 @@ def main(folder):
                     time.sleep(.15)
                 raise AssertionError(label)
 
-            wait_for(avatar, "window.avatar?.isReady()", "VRM initialization")
+            wait_for(avatar, "window.avatar?.isReady()", "avatar initialization")
             print("Overlay", avatar.evaluate_js("avatar.getViewer().vrm.meta.title"), flush=True)
             dash.evaluate_js("document.querySelector('[data-tab=model]').click();true")
-            wait_for(dash, "document.querySelector('#avatar-kind')?.disabled === false", "preview ready")
+            wait_for(dash, "document.querySelector('#avatar-model')?.disabled === false", "preview ready")
             if api.get_avatar()["custom"]:
                 assert avatar.evaluate_js("avatar.getViewer().vrm.meta.title") == "izzkomi w v1"
-                assert dash.evaluate_js("document.querySelector('#model-preview-status').textContent.includes('izzkomi')")
-            for kind in ("2d", "3d"):
-                dash.evaluate_js("document.querySelector('#avatar-kind').value='" + kind + "';"
-                                 "document.querySelector('#avatar-kind').dispatchEvent(new Event('change'));true")
-                wait_for(avatar, "avatar.isReady() && avatar.getViewer().kind === '" + kind + "'", kind)
-                assert rt.services.avatar == kind
-                print("Overlay and preview switched", kind, flush=True)
+                assert dash.evaluate_js("document.querySelector('#model-preview-status').textContent.includes('White_Haired_Girl')")
+            for item in reversed(api.get_avatar_library()):
+                model = item["model"]
+                assert model in ("kujira", "white-haired-girl")
+                selector = f"#avatar-model [data-model={model}]"
+                dash.evaluate_js(f"document.querySelector('{selector}').click();true")
+                wait_for(dash, f"document.querySelector('{selector}').getAttribute('aria-pressed') === 'true'", model)
+                wait_for(avatar, f"avatar.isReady() && avatar.getViewer().model === '{model}'", model)
+                assert rt.services.avatar_model == model
+                print("Overlay and preview switched", model, flush=True)
             result.append(True)
         finally:
             avatar.destroy()

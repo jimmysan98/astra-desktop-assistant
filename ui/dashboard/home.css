@@ -779,9 +779,28 @@
 
 .model-details { display: grid; gap: 10px; align-content: start; min-width: 0; }
 .model-details .settings-card-title { margin: 0; }
-.avatar-pickers { display: grid; grid-template-columns: minmax(90px, .75fr) minmax(0, 1.4fr); gap: 10px; }
-.avatar-pickers label { display: grid; gap: 6px; min-width: 0; }
-.avatar-pickers select, #avatar-anchor { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.avatar-pickers {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  gap: 8px; min-width: 0; margin: 0; border: 0; padding: 0;
+}
+.avatar-choice {
+  position: relative; display: grid; justify-items: start; text-align: left; gap: 4px;
+  background: color-mix(in srgb,var(--text-primary) 4%,transparent); color: var(--text-primary);
+  border: 1px solid color-mix(in srgb,currentColor 15%,transparent); border-radius: 12px;
+  padding: 9px 10px; font: inherit; line-height: 1.25; cursor: pointer; min-width: 0;
+}
+.avatar-choice strong { max-width: 100%; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.avatar-choice small { color: var(--text-secondary); font-size: 11px; }
+.avatar-choice[aria-pressed=true] {
+  background: color-mix(in srgb,var(--accent-cyan) 13%,transparent); border-color: var(--accent-cyan);
+}
+.avatar-choice[aria-pressed=true]::after {
+  content: ''; position: absolute; right: 11px; bottom: 12px; width: 9px; height: 5px;
+  border-left: 2px solid var(--accent-cyan); border-bottom: 2px solid var(--accent-cyan); transform: rotate(-45deg);
+}
+.avatar-choice:hover, .avatar-choice:focus-visible { border-color: var(--accent-cyan); }
+.avatar-choice:disabled { cursor: progress; }
+#avatar-anchor { width: 100%; min-width: 0; text-overflow: ellipsis; }
 .avatar-scale { display: flex; align-items: center; gap: 12px; }
 .avatar-scale input { flex: 1; min-width: 0; accent-color: var(--accent-cyan); }
 .avatar-scale output { min-width: 4ch; font-variant-numeric: tabular-nums; }

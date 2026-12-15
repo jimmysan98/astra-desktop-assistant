@@ -254,7 +254,7 @@ class TestUIContracts(unittest.TestCase):
 
     def test_tier4_workload_vrm_asset_binary_header_verification(self):
         """Tier 4: Verify drop-in VRM model asset on disk and validate binary GLTF header."""
-        vrm_path = self.repo_root / "astra_assistant" / "ui" / "avatar" / "assets" / "models" / "astra_avatar.vrm"
+        vrm_path = self.repo_root / "astra_assistant" / "ui" / "avatar" / "assets" / "models" / "White_Haired_Girl.vrm"
 
         if not vrm_path.exists():
             self.skipTest(f"VRM model file not yet deployed at {vrm_path}")

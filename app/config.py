@@ -44,7 +44,7 @@ DASHBOARD_HTML = DASHBOARD_DIR / "dashboard.html"
 FLOW_EDITOR_HTML = DASHBOARD_DIR / "flow_editor.html"
 
 MODELS_DIR = AVATAR_DIR / "assets" / "models"
-AVATAR_VRM = MODELS_DIR / "astra_avatar.vrm"
+AVATAR_VRM = MODELS_DIR / "White_Haired_Girl.vrm"
 
 RESOURCES_DIR = PROJECT_ROOT / "resources"
 VOICES_DIR = RESOURCES_DIR / "voices"

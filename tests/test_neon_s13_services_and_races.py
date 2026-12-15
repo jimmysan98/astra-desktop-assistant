@@ -242,7 +242,7 @@ def test_provider_switching_legacy_migration_and_avatar_api(tmp_path, monkeypatc
         try:
             prof = api.get_profile()
             assert prof["provider"] == "none" and prof["model"] == ""
-            assert api.get_avatar()["kind"] == "2d"
+            assert api.get_avatar()["model"] == "kujira"
 
             # Selecting cloud provider WITHOUT key must fail
             bad = api.save_profile(dict(rt.services.profile, provider="openai", model="gpt-4o-mini"))
@@ -263,7 +263,7 @@ def test_provider_switching_legacy_migration_and_avatar_api(tmp_path, monkeypatc
             assert rt.services.profile["provider"] == "none"
 
             # Avatar get & gesture validation (set_avatar has DEF-S13-06 tested separately)
-            assert api.get_avatar()["kind"] == "2d"
+            assert api.get_avatar()["model"] == "kujira"
             api.avatar_gesture("happy", "wave")
             with pytest.raises(ValueError):
                 api.avatar_gesture("invalid_mood", "wave")
@@ -544,6 +544,6 @@ def test_s13_defect_set_avatar_crashes_on_duplicate_kind_kwarg():
         rt.start()
         try:
             res = api.set_avatar("2d")
-            assert res["kind"] == "2d"
+            assert res["kind"] == "2.5d" and res["model"] == "kujira"
         finally:
             rt.close()
