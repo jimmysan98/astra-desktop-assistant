@@ -137,8 +137,8 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       state = prev.state;
       customFile = prev.customFile;
       customLabel = prev.customLabel;
-      await load(state).catch(() => {});
       setFileNote(error?.message || 'Не удалось сменить персонажа.', true);
+      await load(state).catch(() => {});
     } finally {
       if (select) select.disabled = false;
       showChoices();
@@ -146,7 +146,17 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   }
 
   showChoices();
-  await load(state).catch(error => setFileNote(error.message || 'Не удалось загрузить персонажа.', true));
+  try {
+    await load(state);
+  } catch (error) {
+    // Without a model selector there is no recovery UI. Let the caller
+    // handle the error once loadCharacter has released the failed viewer.
+    if (!models || state.kind === '2d') throw error;
+    state = { kind: '2d', model: 'astra-vector', pose: state.pose };
+    await load(state);
+    showChoices();
+    setFileNote('Выбранную модель не удалось открыть. Показана встроенная Астра.', true);
+  }
   models?.addEventListener('change', () => choose(library.find(item => item.model === models.value)), { signal });
 
   if (select) {
@@ -190,6 +200,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
             await load(state);
             setFileNote(`Загружен локальный VRM ${meta.version}: ${customLabel}`);
           } catch (loadErr) {
+            setFileNote(loadErr?.message || 'Не удалось прочитать модель VRM.', true);
             customFile = prevFile;
             customLabel = prevLabel;
             state = prevState;
@@ -210,6 +221,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
             await load(state);
             setFileNote(`Загружен локальный 2.5D портрет: ${customLabel}`);
           } catch (loadErr) {
+            setFileNote(loadErr?.message || 'Не удалось прочитать портрет.', true);
             customFile = prevFile;
             customLabel = prevLabel;
             state = prevState;

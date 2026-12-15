@@ -22,6 +22,7 @@ class AvatarController {
     this.dragHandle = document.getElementById('drag-handle');
     this.statusDot = document.querySelector('#status-badge .status-dot');
     this.statusLabel = document.getElementById('status-label');
+    this.recoverButton = document.getElementById('recover-model');
     this.loadingOverlay = document.getElementById('loading-overlay');
 
     this.lipsync = new LipsyncController();
@@ -78,7 +79,22 @@ class AvatarController {
   }
 
   loadModel(state) {
-    this.loading = this.loading.then(() => this.switchCharacter(state));
+    // Keep one in-flight load and the newest requested state. Superseded
+    // choices never allocate a WebGL renderer or decode another texture set.
+    this.pendingModel = state || { kind: '3d' };
+    if (this.switching) return this.loading;
+    this.switching = true;
+    this.loading = Promise.resolve().then(async () => {
+      try {
+        while (this.pendingModel) {
+          const next = this.pendingModel;
+          this.pendingModel = null;
+          await this.switchCharacter(next);
+        }
+      } finally {
+        this.switching = false;
+      }
+    });
     return this.loading;
   }
 
@@ -108,6 +124,7 @@ class AvatarController {
     }
     this.isReady = false;
     this._lastError = null;
+    this.recoverButton.hidden = true;
     this.custom = state?.custom;
     this.customFile = nextFile;
     if (validPose(state?.pose)) {
@@ -129,6 +146,7 @@ class AvatarController {
       this._captureAnimatedBones(vrm);
 
       this.cues = new AvatarCues(vrm);
+      this.lastGoodModel = state;
       this.isReady = true;
       if (this.lastCue) this.cues.receive(this.lastCue.message, this.lastCue.now);
       this.lastCue = null;
@@ -194,6 +212,11 @@ class AvatarController {
   }
 
   setupEvents() {
+    this.recoverButton.addEventListener('click', () => {
+      const previous = this.lastGoodModel || { kind: '2d', model: 'astra-vector' };
+      this.lastGoodModel = null;
+      this.loadModel({ ...previous, pose: this.pose });
+    });
     onPywebviewReady((api) => {
       clearTimeout(this.fallbackStart);
       this.api = api;
@@ -285,6 +308,8 @@ class AvatarController {
     this.statusDot.classList.toggle('loading', !this.isReady && !this._lastError);
     this.statusDot.classList.toggle('offline', this.stream.state !== 'ready');
     this.statusDot.classList.toggle('failed', Boolean(this._lastError));
+    this.recoverButton.hidden = !this._lastError;
+    this.recoverButton.textContent = this.lastGoodModel ? 'Вернуть персонажа' : 'Показать Астру';
     const hk = this.overlayHotkey || 'Alt+Z';
     if (this.dragHandle) {
       this.dragHandle.title = `Astra Avatar — Перетащить окно · Скрыть: ${hk} (двойной клик: сквозные клики)`;

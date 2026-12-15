@@ -6,6 +6,7 @@
 
 import * as THREE from 'three';
 import { applyPose, framePose, measurePose } from './avatar_pose.mjs';
+import { renderScale } from './avatar_motion.mjs';
 import { validPose, WalkRig } from './locomotion.mjs';
 import { validateVrmBuffer } from './avatar_validator.mjs';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
@@ -17,7 +18,7 @@ export class VRMViewer {
   constructor(canvasElement, options = {}) {
     this.canvas = canvasElement;
     this.options = Object.assign({
-      maxPixelRatio: 1.25,
+      maxPixelRatio: 1.6,
       modelUrl: './assets/models/astra_avatar.vrm',
     }, options);
 
@@ -53,6 +54,11 @@ export class VRMViewer {
     }
     this.frames.clear();
     this.scene?.clear();
+    // This canvas is reused after 2D/2.5D and on failed imports. Clear the
+    // default framebuffer explicitly before handing it back to the overlay.
+    this.renderer?.setRenderTarget(null);
+    this.renderer?.setClearColor(0x000000, 0);
+    this.renderer?.clear(true, true, true);
     this.renderer?.renderLists?.dispose?.();
     this.renderer?.dispose();
     this.walkRig = null;
@@ -159,7 +165,9 @@ export class VRMViewer {
         ? input
         : input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
       const loader = this._createLoader();
-      const gltf = await loader.parseAsync(buffer, '');
+      const gltf = await loader.parseAsync(buffer, '').catch(cause => {
+        throw new Error('Не удалось прочитать данные модели VRM. Проверьте файл.', { cause });
+      });
       this.emit('progress', { percent: 100, loaded: buffer.byteLength, total: buffer.byteLength });
       return this._finalizeGltf(gltf);
     } catch (error) {
@@ -226,7 +234,10 @@ export class VRMViewer {
     if (frame) this.feetRatio = framePose(this.camera, width / height, frame);
 
     if (this.renderer) {
-      const pixelRatio = Math.min(window.devicePixelRatio || 1, this.options.maxPixelRatio);
+      // Keep the original 1.25 cap on large 3D surfaces. Small desktop
+      // figures have room for extra samples within the same GPU budget.
+      const cap = Math.min(this.options.maxPixelRatio, width * height <= 200000 ? 1.6 : 1.25);
+      const pixelRatio = renderScale(width, height, cap);
       if (pixelRatio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(pixelRatio);
       this.renderer.setSize(width, height, false);
     }

@@ -1,74 +1,203 @@
-// Kujira, 上善无形 and ZipZipPipe. Model by LivLiv, CC BY-NC-SA 4.0.
-import { Player } from '../vendor/livliv/index.js';
+// Kujira artwork by 上善无形 and ZipZipPipe, texture layers by LivLiv.
+// Full-body adaptation under CC BY-NC-SA 4.0, see assets/characters/CREDITS.md.
+import { Portrait25DViewer } from './portrait25d_viewer.mjs';
+import { apronArt, drawFluke, drawStocking, skirtArt } from './kujira_costume.mjs';
+import { drawHand } from './illustration.mjs';
+import { footPath, TAU, validPose, WALK_HZ } from './locomotion.mjs';
 import { SEAT_RATIO } from './avatar_motion.mjs';
 
-export class LivLivViewer {
-  constructor(canvas) {
-    this.canvas = canvas;
-    this.pose = 'standing';
-    this.feetRatio = .97;
-    this.elapsed = this.x = this.y = 0;
-    const weights = this.weights = {};
-    this.lookAtTarget = { position: { set: (x, y) => {
-      this.x = x / .85;
-      this.y = (y - 1.35) / .45;
-    } } };
-    this.vrm = { meta: { name: 'Kujira' }, expressionManager: {
-      getExpression: () => null,
-      setValue: (name, weight) => { weights[name] = weight; },
-      getValue: name => weights[name] || 0,
-    } };
-  }
+const root = new URL('./assets/characters/p01/', import.meta.url);
+const clamp = x => Math.max(0, Math.min(1, x));
+// The bust texture has extended fill beneath the original sleeves. Keep the
+// free curls, so moving an arm never exposes the hidden straight extensions.
+const hairClip = new Path2D('M0 0 H1024 V1300 L916 1290 Q851 1122 848 942 L765 884 L729 806 H301 L265 884 L180 960 Q167 1114 111 1281 H0Z');
+// The original body is one texture. Keep the puff sleeves with the bodice,
+// overlapping the two lower sleeves so the elbow stays closed when bent.
+const bodyClip = new Path2D('M382 375 L625 375 L634 556 L820 556 L821 770 L903 877 Q885 950 803 969 L707 950 L703 978 L678 1071 L682 1127 L389 1127 L389 1073 L368 991 L346 960 L228 968 Q162 930 143 879 L225 771 L212 565 L407 552Z');
+const armClip = [
+  new Path2D('M232 921 Q285 892 344 931 L342 967 L320 1066 L308 1120 L265 1213 L207 1360 L201 1480 L0 1480 L0 1374 L115 1228 L180 1096 L213 1044Z'),
+  new Path2D('M715 933 Q752 890 814 921 L835 1033 L872 1114 L932 1242 L1024 1374 L1024 1480 L861 1480 L856 1367 L790 1216 L749 1120 L722 990Z'),
+];
 
+export class LivLivViewer extends Portrait25DViewer {
   async loadModel() {
-    this.previousVisibility = this.canvas.style.visibility;
-    this.surface = document.createElement('canvas');
+    await super.loadModel();
     this.surface.setAttribute('aria-label', 'Kujira · 2.5D');
-    this.surface.style.cssText = 'position:absolute;pointer-events:none;background:transparent';
-    this.canvas.parentElement.append(this.surface);
-    this.canvas.style.visibility = 'hidden';
-    this.player = new Player(this.surface, { autoplay: false, idle: false, followPointer: false, maxPixelRatio: 1.5 });
-    await this.player.load(new URL('./assets/characters/p01/', import.meta.url).href);
+    this.surface.classList.add('kujira');
+    this.vrm.meta = { name:'Kujira', title:'Kujira', kind:'2.5d' };
+    const response = await fetch(new URL('model.json', root));
+    if (!response.ok) throw new Error('Не найдено описание Kujira.');
+    const { layers } = await response.json();
+    this.layers = new Map(layers.map(layer => [layer.id, layer]));
+    const textures = new Set();
+    for (const l of layers) {
+      if (l.role === 'expr' && !['smile','sad','angry','surprised'].includes(l.expression)) continue;
+      for (const path of [l.texture, l.mask, l.talk, ...(l.frames || [])]) {
+        if (path && /^textures\/[a-zA-Z0-9_-]+\.webp$/.test(path)) textures.add(path);
+      }
+    }
+    const decoded = await Promise.all([...textures].map(async path => {
+      const texture = new Image();
+      texture.src = new URL(path, root).href;
+      await texture.decode();
+      return [path, texture];
+    }));
+    this.textures = new Map(decoded);
+    this.skirt = skirtArt();
+    this.apron = apronArt();
+    this.iris = document.createElement('canvas');
+    this.iris.width = 150; this.iris.height = 110;
+    this.irisCtx = this.iris.getContext('2d');
+    this.bounce = 0;
+    this.facing = 0;
     return this.vrm;
   }
 
   setPose(pose) {
-    this.pose = pose;
-    this.feetRatio = pose === 'sitting' ? SEAT_RATIO : .97;
+    this.pose = validPose(pose) ? pose : 'standing';
+    this.feetRatio = this.pose === 'sitting' ? SEAT_RATIO : .97;
   }
 
-  poke() {
-    const hit = this.player?.canvasToModel(this.surface.clientWidth / 2, this.surface.clientHeight * .18);
-    if (hit) this.player.poke(hit.x, hit.y, .4);
+  poke() { this.bounce = .58; }
+
+  part(name, dx = 0, dy = 0, path) {
+    const l = this.layers.get(name);
+    const image = this.textures.get(path || l.texture);
+    this.ctx.drawImage(image, l.x + dx, l.y + dy, l.w, l.h);
   }
 
-  resize() { this.player?.resize(); }
+  eye(side, blink) {
+    const ctx = this.ctx, key = 'eye_' + side;
+    const eye = this.layers.get(key);
+    const iris = this.layers.get('iris_' + side);
+    this.part(key + '_skin');
+    if (blink > .75) { this.part(key + '_closed'); return; }
+    ctx.save();
+    ctx.translate(0,eye.pivot[1]); ctx.scale(1,1 - blink); ctx.translate(0,-eye.pivot[1]);
+    this.part(key);
+    const tile = this.irisCtx;
+    tile.clearRect(0,0,150,110);
+    tile.drawImage(this.textures.get(iris.texture), iris.x - eye.x + this.gazeX * iris.range[0],
+      iris.y - eye.y - this.gazeY * iris.range[1], iris.w, iris.h);
+    tile.globalCompositeOperation = 'destination-in';
+    tile.drawImage(this.textures.get(eye.mask), 0,0,eye.w,eye.h);
+    tile.globalCompositeOperation = 'source-over';
+    ctx.drawImage(this.iris, eye.x, eye.y);
+    ctx.restore();
+  }
 
-  render(dt) {
-    const p = this.player;
-    const t = this.elapsed += dt;
-    const w = this.weights;
-    const blink = 1 - (w.blink ?? Math.max(0, 1 - Math.abs(t % 4 - 3.8) * 10));
-    const moving = this.pose === 'walking';
-    const gaze = moving ? this.direction * .45 : 0;
-    const face = ['happy', 'sad', 'angry', 'surprised'].find(key => w[key] > .35);
-    if (face !== this.expression) {
-      p.setExpression(face === 'happy' ? 'smile' : face || null);
-      this.expression = face;
+  head(t, breath, lean) {
+    const ctx = this.ctx, w = this.weights;
+    ctx.save();
+    ctx.translate(516 + this.gazeX * 15, 532 + 4 * breath - this.gazeY * 9);
+    ctx.rotate(.02 * Math.sin(1.4 * t) - lean * .022 + this.gazeX * .036);
+    ctx.translate(-516,-532);
+    this.part('face');
+    const mouth = clamp((w.aa || 0) + (w.ou || 0) + (w.oh || 0) + (w.ih || 0) + (w.ee || 0));
+    const blink = w.blink ?? clamp(1 - Math.abs(t % 4.2 - 3.77) * 10);
+    const emotion = ['happy','sad','angry','surprised'].find(k => w[k] > .28);
+    if (emotion) {
+      const name = emotion === 'happy' ? 'expr_smile' : 'expr_' + emotion;
+      const tex = this.layers.get(name);
+      this.part(name,0,0,mouth > .2 ? tex.talk : tex.texture);
+    } else {
+      this.eye('L',blink);
+      this.eye('R',blink);
+      this.part('brows',0,-2 * breath);
+      const mouthLayer = this.layers.get('mouth');
+      const frame = mouth < .07 ? 0 : mouth < .3 ? 1 : w.oh > .4 ? 3 : w.ee > .4 ? 4 : 2;
+      this.part('mouth',0,0,mouthLayer.frames[frame]);
     }
-    Object.assign(p.params, {
-      angleX: this.x * 12 + gaze * 20, angleY: this.y * 10, angleZ: Math.sin(t * 1.55) * 2.2,
-      eyeBallX: this.x * .75 + gaze, eyeBallY: this.y * .8, eyeLOpen: blink, eyeROpen: blink,
-      breath: .5 + Math.sin(t * 1.85) * .4, bodyX: gaze * 12, bodyZ: 1.4 * Math.sin(t * (moving ? 6.78 : 1)),
-      mouthOpen: Math.min(1, (w.aa || 0) + (w.oh || 0) + (w.ou || 0) + (w.ee || 0) + (w.ih || 0)),
-      vowel: (w.ee || 0) + (w.ih || 0) - (w.oh || 0) - (w.ou || 0),
-    });
-    p.resize();
+    this.part('front_hair', 2.6 * Math.sin(t * 2.1) + this.gazeX * 3, breath * 1.5);
+    ctx.restore();
+  }
+
+  arms(t, swing, seated, cues) {
+    const ctx = this.ctx;
+    const u = clamp((performance.now() - (cues?.waveStartedAt ?? -Infinity)) / 1600);
+    const wave = Math.sin(Math.min(1, 5 * u, 5 * (1-u)) * Math.PI / 2);
+    for (const i of [0,1]) {
+      const side = i ? 1 : -1;
+      const elbow = i ? 766 : 285;
+      const handX = i ? 945 : 95;
+      const rest = side * ((seated ? .62 : 0) + swing * .09);
+      const angle = i ? rest : rest * (1 - wave) + wave * (1.92 + .16 * Math.sin(u * 24));
+      ctx.save();
+      ctx.fillStyle = '#232544';
+      ctx.beginPath();
+      ctx.ellipse(elbow,934,60,43,0,0,TAU);
+      ctx.fill();
+      ctx.translate(elbow,949); ctx.rotate(angle); ctx.translate(-elbow,-949);
+      ctx.save(); ctx.clip(armClip[i]); ctx.beginPath(); ctx.rect(0,0,1024,1480); ctx.clip();
+      this.part('body');
+      ctx.restore();
+      ctx.translate(handX,1470);
+      ctx.scale(2.55,2.74);
+      drawHand(ctx,0,0,side,side * -.23 + (i ? 0 : wave * (.85 + .17 * Math.cos(u * 24))));
+      ctx.restore();
+    }
+  }
+
+  render(dt, cues) {
+    const ctx = this.ctx;
+    if (!ctx || !this.textures) return;
+    dt = Math.min(.1, dt);
+    const t = this.elapsed += dt;
+    const walking = this.pose === 'walking', seated = this.pose === 'sitting';
+    const phase = t * WALK_HZ, beat = TAU * phase;
+    this.facing += ((walking ? this.direction : 0) - this.facing) * (1 - Math.exp(-9 * dt));
+    this.gazeX += ((this.targetX * .78 + this.facing * .22) - this.gazeX) * (1 - Math.exp(-12 * dt));
+    this.gazeY += (this.targetY - this.gazeY) * (1 - Math.exp(-12 * dt));
+    this.bounce = Math.max(0,this.bounce - dt);
+    const breath = Math.sin(t*1.71), swing = walking ? Math.sin(beat) : 0;
+    const bob = (walking ? 6 * Math.cos(beat*2) : 0) - 10 * Math.sin(this.bounce * Math.PI / .58);
+    const w = this.logicalWidth, h = this.logicalHeight, dpr = this.pixelRatio;
+    const scale = Math.min(h * .935 / (seated ? 891 : 1000), w / 665);
+    const bottom = seated ? h * SEAT_RATIO - 548 * scale : h * .97 - 1000 * scale;
+    ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.translate(w / 2 - 48 * scale, bottom); ctx.scale(scale,scale);
+    ctx.lineJoin = ctx.lineCap = 'round';
+    drawFluke(ctx,t,swing,seated);
+    for (let i = 0; i < 2; i++) {
+      const side = i ? 1 : -1, stride = footPath(phase + i * .5);
+      const reach = this.facing * stride.reach;
+      const x = side * (walking ? 23 : 34);
+      drawStocking(ctx,x, seated ? 584 : 720, x + (seated ? 18 * Math.sin(t * 2.25 + side) + 5 : reach * 93),
+        seated ? 803 + 8 * Math.cos(t * 2 + side) : 955 - (walking ? stride.lift * 64 : 0),
+        walking ? this.direction : side, walking ? -this.facing * stride.toe * .33 : 0, i === 0);
+    }
+    ctx.save();
+    ctx.translate(swing * 6, bob);
+    ctx.save();
+    ctx.translate(0,389); ctx.rotate(-swing * .029);
+    ctx.scale(seated ? 1.1 : 1,seated ? .64 : 1);
+    ctx.drawImage(this.skirt,-242,-18,484,520);
+    ctx.drawImage(this.apron,-125,-10,250,316);
+    ctx.restore();
+    // Anchor the waist, then animate the torso, hair and facial planes in
+    // their original 1024×1536 model space. The legs stay on the floor.
+    ctx.translate(0,390); ctx.rotate(-swing * .012);
+    ctx.scale(.39, .357 + breath * .0016);
+    ctx.translate(-526,-1080);
+    ctx.save();
+    ctx.translate(512,480); ctx.rotate(.013 * Math.sin(t*1.84) + swing * .023); ctx.translate(-512,-480);
+    ctx.clip(hairClip);
+    this.part('back_hair',-this.gazeX * 8);
+    ctx.restore();
+    ctx.save(); ctx.clip(bodyClip); this.part('body'); ctx.restore();
+    this.part('neck_shadow');
+    this.part('inner_hair');
+    this.arms(t,swing,seated,cues);
+    this.head(t,breath,swing);
+    this.part('side_hair',5*Math.sin(t*2.1) + swing*4,breath*2);
+    ctx.restore();
   }
 
   dispose() {
-    this.player?.dispose({ release: true });
-    this.surface?.remove();
-    this.canvas.style.visibility = this.previousVisibility || '';
+    this.textures?.clear();
+    this.skirt = this.apron = this.iris = this.irisCtx = null;
+    super.dispose();
   }
 }

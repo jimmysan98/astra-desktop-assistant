@@ -5,8 +5,9 @@
  * setPose, resize, render, dispose, kind, feetRatio).
  */
 
-import { SEAT_RATIO } from './avatar_motion.mjs';
+import { SEAT_RATIO, renderScale } from './avatar_motion.mjs';
 import { validateImageBuffer } from './avatar_validator.mjs';
+import { shape } from './illustration.mjs';
 
 const clamp = (value, min = 0, max = 1) => Math.max(min, Math.min(max, value));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -24,7 +25,11 @@ function drawStar(ctx, cx, cy, r) {
 async function decodeLocalBitmap(bytes, mime) {
   const blob = new Blob([bytes], { type: mime });
   if (typeof createImageBitmap === 'function') {
-    return await createImageBitmap(blob);
+    try {
+      return await createImageBitmap(blob);
+    } catch (cause) {
+      throw new Error('Не удалось декодировать изображение 2.5D аватара.', { cause });
+    }
   }
   return await new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob);
@@ -44,7 +49,7 @@ async function decodeLocalBitmap(bytes, mime) {
 export class Portrait25DViewer {
   constructor(canvas, options = {}) {
     this.canvas = canvas;
-    this.options = Object.assign({ maxPixelRatio: 1.5 }, options);
+    this.options = Object.assign({ maxPixelRatio: 2 }, options);
     this.kind = '2.5d';
     this.pose = 'standing';
     this.feetRatio = 0.97;
@@ -136,7 +141,7 @@ export class Portrait25DViewer {
     if (!this.surface) return;
     const width = this.surface.clientWidth || this.canvas.clientWidth || 320;
     const height = this.surface.clientHeight || this.canvas.clientHeight || 420;
-    const dpr = Math.min(window.devicePixelRatio || 1, this.options.maxPixelRatio);
+    const dpr = renderScale(width, height, this.options.maxPixelRatio);
     const nextW = Math.max(1, Math.round(width * dpr));
     const nextH = Math.max(1, Math.round(height * dpr));
     if (this.surface.width !== nextW || this.surface.height !== nextH) {
@@ -391,6 +396,16 @@ export class Portrait25DViewer {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      for (const side of [-1, 1]) {
+        ctx.save(); ctx.translate(200,0); ctx.scale(side,1);
+        shape(ctx,'M47 349 Q103 362 116 412 L126 469 M93 370 L26 416 L34 487',null,'#ada1e6',2);
+        shape(ctx,'M62 337 Q38 356 1 397 L44 391 L82 356Z','#e0d9ff','#6e619b');
+        shape(ctx,'M72 352 L46 383 L15 390',null,'#9a83da',3);
+        ctx.fillStyle = '#ffdaa0';
+        drawStar(ctx,84,416,8); ctx.fill();
+        drawStar(ctx,94,435,4); ctx.fill();
+        ctx.restore();
+      }
 
       // Inner blouse V + sailor lapel trim
       ctx.fillStyle = '#f6f2ff';
@@ -413,6 +428,8 @@ export class Portrait25DViewer {
       ctx.fill();
 
       // Ribbon & crystal brooch
+      shape(ctx,'M196 394 L163 457 L183 449 L194 460 L202 395 L225 457 L231 444 L247 449 L211 392Z',
+        '#7965bf','#403666');
       ctx.fillStyle = '#6252a8';
       ctx.beginPath();
       ctx.moveTo(200, 392);
@@ -646,19 +663,29 @@ export class Portrait25DViewer {
       }
 
       // Bangs canopy
+      shape(ctx,'M194 59 Q155 9 216 4 Q171 14 203 59Z',hair,'#938ac1',1.6);
       ctx.beginPath();
       ctx.moveTo(96, 188);
       ctx.quadraticCurveTo(86, 108, 148, 72);
       ctx.quadraticCurveTo(200, 48, 252, 72);
       ctx.quadraticCurveTo(314, 108, 304, 188);
-      ctx.quadraticCurveTo(282, 156, 260, 184);
-      ctx.quadraticCurveTo(240, 148, 224, 174);
-      ctx.quadraticCurveTo(206, 134, 196, 178);
-      ctx.quadraticCurveTo(176, 144, 152, 182);
-      ctx.quadraticCurveTo(126, 154, 96, 188);
+      ctx.quadraticCurveTo(272, 176, 255, 147);
+      ctx.quadraticCurveTo(260, 169, 265, 174);
+      ctx.quadraticCurveTo(218, 166, 206, 122);
+      ctx.quadraticCurveTo(206, 163, 173, 177);
+      ctx.lineTo(179,153);
+      ctx.quadraticCurveTo(159,177,132,179);
+      ctx.lineTo(146,158);
+      ctx.quadraticCurveTo(126,181,96,188);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      shape(ctx,'M104 176 Q138 148 159 97 Q149 148 104 176 M140 171 Q168 150 187 96 Q182 148 140 171 M214 102 Q230 146 257 164 Q225 158 214 102 M244 101 Q267 143 297 174 Q271 167 244 101',
+        '#d9d2f488',null);
+      shape(ctx,'M117 146 Q135 84 181 71 M189 77 Q189 127 169 148 M218 72 Q250 77 270 107',
+        null,'#bfb7df',1.5);
+      shape(ctx,'M120 128 Q130 107 152 98 L147 106 L175 95 Q150 116 120 128 M222 90 Q265 94 282 131 L256 114 L259 121 Z',
+        '#ffffffda',null);
 
       // Star crystal hairpin on right side
       ctx.save();
@@ -679,8 +706,8 @@ export class Portrait25DViewer {
       ctx.restore();
     });
 
-    // Layer +1.0: Waving hand gesture when triggered by AvatarCues
-    if (waveBlend > 0.01) {
+    // The full-length costume has its own articulated arm.
+    if (!this.dressed && waveBlend > 0.01) {
       layer(1.0, -10 * waveBlend, 180 * (1 - waveBlend), Math.sin(waveU * Math.PI * 8) * 0.22 * waveBlend, 318, 370, () => {
         ctx.fillStyle = '#403b6e';
         ctx.strokeStyle = '#2a264d';

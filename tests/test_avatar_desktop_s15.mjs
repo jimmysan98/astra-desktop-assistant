@@ -4,6 +4,14 @@ import test from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { edge, openEdge, until } from './dashboard_edge.mjs';
 import { footPath, solveLeg } from '../ui/avatar/locomotion.mjs';
+import { renderScale } from '../ui/avatar/avatar_motion.mjs';
+
+test('small portraits are antialiased within the canvas budget', () => {
+  assert.equal(renderScale(360,514), 2);
+  assert.equal(renderScale(360,514,1.25), 1.25);
+  assert.ok(renderScale(720,780)**2 * 720 * 780 <= 760001);
+  assert.equal(renderScale(2100,1500), 1);
+});
 
 test('feet stay on the floor during stance and lift on the return swing', () => {
   for (let i = 0; i < 100; i++) {
@@ -47,7 +55,31 @@ test('desktop avatars · motion, selection, interaction and cleanup', {skip:!exi
     await wait(170);
     assert.equal(await evaluate('avatar.getViewer().pose'), 'sitting');
     await shot(model + '-seated');
-    assert.equal(await evaluate('document.querySelectorAll(".avatar-outfit").length'), kind === '3d' ? 0 : 1);
+    assert.equal(await evaluate('document.querySelectorAll(".avatar-outfit").length'),
+      kind === '3d' || model === 'kujira' ? 0 : 1);
+    if (model === 'kujira') {
+      assert.equal(await evaluate('document.querySelectorAll("canvas.kujira").length'), 1);
+      assert.ok(await evaluate(`(() => {
+        const v=avatar.getViewer(), c=v.surface;
+        // Check an entire tail cycle. Both sides must keep a clear margin.
+        for (let i=0; i<20; i++) {
+          v.elapsed=i/5; v.render(0);
+          for (const x of [0,c.width-4]) {
+            if (v.ctx.getImageData(x,0,4,c.height).data.some((a,i)=>i%4===3 && a>0)) return false;
+          }
+        }
+        return true;
+      })()`), 'tail crosses the canvas edge');
+    }
+    if (kind !== '3d') {
+      await evaluate("avatar.setPose('standing')");
+      await wait(100);
+      await shot(model + '-full');
+      await evaluate("avatarController.interactions.react('Привет!','happy','wave')");
+      await wait(340);
+      await shot(model + '-wave');
+      assert.equal(await evaluate('avatar.getViewer().parts?.wave?.getAttribute("visibility") || "hidden"'), 'hidden');
+    }
   }
   const mouse = (type,x,y,button='left') => command('Input.dispatchMouseEvent',{type,x,y,button,clickCount:1});
   await mouse('mousePressed',165,110);
@@ -63,4 +95,19 @@ test('desktop avatars · motion, selection, interaction and cleanup', {skip:!exi
   await mouse('mouseMoved',162,162);
   await mouse('mouseReleased',162,162);
   await until(() => evaluate("calls.includes('drag') && avatar.getPose()==='standing'"), 'drag');
+  const rapid = await evaluate(`(async () => {
+    const c=avatarController, original=c.switchCharacter, log=[];
+    c.switchCharacter = function(next) { log.push(next.model); return original.call(this,next); };
+    try {
+      for (let i=0;i<10;i++) c.loadModel({kind:'3d', model:'astra-vrm'});
+      await c.loadModel({kind:'2.5d',model:'kujira'});
+      return log;
+    } finally { c.switchCharacter = original; }
+  })()`);
+  assert.deepEqual(rapid,['kujira']);
+  await evaluate("avatar.loadCustomFile(new Blob([new Uint8Array(56)]),'3d')");
+  await until(() => evaluate('!document.querySelector("#recover-model").hidden'), 'recover from broken file');
+  await click('#recover-model');
+  await until(() => evaluate("avatar.isReady() && avatar.getViewer().model === 'kujira'"), 'last working avatar');
+  assert.equal(await evaluate('document.querySelector("#recover-model").hidden'), true);
 });

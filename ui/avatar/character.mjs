@@ -58,9 +58,9 @@ export async function loadCharacter(canvas, state = {}, preview = false) {
     viewer.kind = kind;
     viewer.model = state.model || null;
     viewer.direction = state.direction === -1 ? -1 : 1;
-    if (kind !== '3d' && !customFile) {
+    if (kind !== '3d' && !customFile && state.model !== 'kujira') {
       const { dressPortrait } = await import('./illustrated_body.mjs');
-      dressPortrait(viewer, state.model === 'kujira');
+      dressPortrait(viewer);
     }
     if (validPose(state.pose)) viewer.setPose?.(state.pose);
     return viewer;

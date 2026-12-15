@@ -185,7 +185,7 @@ export class VectorViewer {
     move('lip', `translate(0 ${height*.65})`);
     const u = clamp((performance.now() - (cues?.waveStartedAt ?? -Infinity)) / 1600);
     const a = clamp(Math.min(u, 1-u) * 5);
-    const blend = a * a * (3 - 2 * a);
+    const blend = this.dressed ? 0 : a * a * (3 - 2 * a);
     p.wave.setAttribute('visibility', blend ? 'visible' : 'hidden');
     if (blend) {
       move('wave', `translate(${-15*blend} ${310*(1-blend)}) rotate(${-4+4*Math.sin(u*12)} 370 530)`);

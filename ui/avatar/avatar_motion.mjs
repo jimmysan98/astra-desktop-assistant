@@ -5,6 +5,13 @@ const clamp = (value) => Math.max(-1, Math.min(1, value));
 const smoothstep = (value) => value * value * (3 - 2 * value);
 export const SEAT_RATIO = 0.64;
 
+// Supersample small figures where hair, eyelashes and fabric trim would
+// otherwise alias. Bound the extra work when the preview is enlarged.
+export function renderScale(width, height, cap = 2) {
+  const budget = Math.sqrt(760000 / Math.max(1, width * height));
+  return Math.min(cap, Math.max(1, budget));
+}
+
 // Poses can change while a gesture is active. Keep the current relaxed pose with
 // the skeleton so a returning hand always lands on the hip or on the lap.
 const arms = new WeakMap();
