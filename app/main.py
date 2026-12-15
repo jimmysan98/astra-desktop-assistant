@@ -228,7 +228,26 @@ def main() -> int:
         return 1
 
     # 7. Start Background Telemetry & Event Workers
-    bridge.start_background_workers()
+    try:
+        bridge.start_background_workers()
+    except Exception as e:
+        logger.exception(f"Failed to start background workers: {e}")
+        try:
+            bridge.quit_app()
+        except Exception:
+            pass
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(
+                    0,
+                    f"Не удалось запустить фоновые сервисы Astra Assistant:\n\n{e}",
+                    "Astra Assistant — Ошибка",
+                    0x00000010,
+                )
+            except Exception:
+                pass
+        return 1
 
     # 8. Start pywebview GUI Event Loop
     logger.info("Starting pywebview event loop...")

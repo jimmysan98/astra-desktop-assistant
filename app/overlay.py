@@ -20,6 +20,10 @@ WM_TIMER = 0x0113
 ALT_Z, ALT_SHIFT_Z = 0x4001, 0x4005
 FOREGROUND, MOVESIZEEND, LOCATION = 3, 11, 0x800B
 SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOMOVE, SWP_ASYNCWINDOWPOS = 16, 1, 2, 0x4000
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
+SWP_NOZORDER, SWP_FRAMECHANGED = 0x0004, 0x0020
 MIN_WINDOW_HEADROOM = 148
 WINDOWS = sys.platform == "win32"
 
@@ -219,6 +223,14 @@ def _configure_win32_apis(user_dll, kernel_dll) -> None:
     user_dll.DispatchMessageW.argtypes = (ct.POINTER(wt.MSG),)
     user_dll.DispatchMessageW.restype = lresult_t
 
+    get_long = getattr(user_dll, "GetWindowLongPtrW", user_dll.GetWindowLongW)
+    get_long.argtypes = (wt.HWND, ct.c_int)
+    get_long.restype = ct.c_ssize_t
+
+    set_long = getattr(user_dll, "SetWindowLongPtrW", user_dll.SetWindowLongW)
+    set_long.argtypes = (wt.HWND, ct.c_int, ct.c_ssize_t)
+    set_long.restype = ct.c_ssize_t
+
     kernel_dll.GetCurrentThreadId.argtypes = ()
     kernel_dll.GetCurrentThreadId.restype = wt.DWORD
 
@@ -237,6 +249,36 @@ else:
     _WinEvent = None
 
 
+def _hide_from_taskbar(form) -> None:
+    """Hide a WinForms window from the taskbar without setting ShowInTaskbar=False (which recreates HWND and aborts WebView2)."""
+    if not user:
+        return
+    handle = getattr(form, "Handle", None)
+    if handle is None:
+        return
+    try:
+        hwnd = int(handle.ToInt64()) if hasattr(handle, "ToInt64") else int(handle)
+    except Exception:
+        return
+    if not hwnd:
+        return
+    get_long = getattr(user, "GetWindowLongPtrW", user.GetWindowLongW)
+    set_long = getattr(user, "SetWindowLongPtrW", user.SetWindowLongW)
+    ex_style = get_long(hwnd, GWL_EXSTYLE)
+    new_style = (ex_style & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW
+    if new_style != ex_style:
+        set_long(hwnd, GWL_EXSTYLE, new_style)
+        user.SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )
+
+
 def prepare_form(window):
     """Called on the WinForms UI thread before the first Show, not from JS."""
     if not WINDOWS:
@@ -249,15 +291,15 @@ def prepare_form(window):
     try:
         from System.Windows.Forms import FormBorderStyle
         border_none = getattr(FormBorderStyle, "None", None)
-        if border_none is not None:
+        if border_none is not None and getattr(form, "FormBorderStyle", None) != border_none:
             form.FormBorderStyle = border_none
     except Exception:
         pass
-    form.ShowInTaskbar = False
     form.TopMost = True
     form.MinimumSize = Size(48, 64)
     form.BackColor = key
     form.TransparencyKey = key
+    _hide_from_taskbar(form)
     webview_ctrl = getattr(getattr(form, "browser", None), "webview", None)
     if webview_ctrl is None:
         webview_ctrl = getattr(form, "webview", None)

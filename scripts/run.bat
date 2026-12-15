@@ -7,6 +7,11 @@ rem ====================================================================
 
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..") do set "ASTRA_DIR=%%~fI"
+if exist "%ASTRA_DIR%\.venv\Scripts\python.exe" (
+    cd /d "%ASTRA_DIR%"
+    "%ASTRA_DIR%\.venv\Scripts\python.exe" -X utf8 "%ASTRA_DIR%\run_astra.py" %*
+    exit /b !errorlevel!
+)
 for %%I in ("%ASTRA_DIR%\..") do set "PROJECT_ROOT=%%~fI"
 set "REQUIREMENTS=%ASTRA_DIR%\requirements.txt"
 set "CORE_DLL=%ASTRA_DIR%\core\target\release\astra_core.dll"

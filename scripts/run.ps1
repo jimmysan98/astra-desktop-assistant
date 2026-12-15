@@ -21,6 +21,16 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $AstraDir = Split-Path -Parent $ScriptDir
+$VenvPython = Join-Path $AstraDir ".venv\Scripts\python.exe"
+if (Test-Path -LiteralPath $VenvPython) {
+    Push-Location $AstraDir
+    try {
+        & $VenvPython -X utf8 (Join-Path $AstraDir "run_astra.py") @AppArgs
+        exit $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+}
 $ProjectRoot = Split-Path -Parent $AstraDir
 $RequirementsFile = Join-Path $AstraDir "requirements.txt"
 $CoreDll = Join-Path $AstraDir "core\target\release\astra_core.dll"

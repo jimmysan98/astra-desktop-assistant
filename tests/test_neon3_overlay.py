@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes as ct
 import sys
 import threading
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -84,6 +85,8 @@ class TestOverlayWin32BindingsAndLifecycle(unittest.TestCase):
     def test_ctypes_64bit_signatures_configured(self):
         required_user = [
             "GetForegroundWindow",
+            "GetCursorPos",
+            "MonitorFromPoint",
             "MonitorFromWindow",
             "GetMonitorInfoW",
             "GetWindowRect",
@@ -98,6 +101,8 @@ class TestOverlayWin32BindingsAndLifecycle(unittest.TestCase):
             "PostThreadMessageW",
             "PeekMessageW",
             "GetMessageW",
+            "SetTimer",
+            "KillTimer",
             "TranslateMessage",
             "DispatchMessageW",
         ]
@@ -105,6 +110,13 @@ class TestOverlayWin32BindingsAndLifecycle(unittest.TestCase):
             fn = getattr(overlay.user, fn_name)
             self.assertIsNotNone(fn.argtypes, f"overlay.user.{fn_name}.argtypes must be set")
             self.assertIsNotNone(fn.restype, f"overlay.user.{fn_name}.restype must be set")
+
+        overlay_get_long = getattr(overlay.user, "GetWindowLongPtrW", overlay.user.GetWindowLongW)
+        overlay_set_long = getattr(overlay.user, "SetWindowLongPtrW", overlay.user.SetWindowLongW)
+        self.assertIsNotNone(overlay_get_long.argtypes)
+        self.assertEqual(overlay_get_long.restype, ct.c_ssize_t)
+        self.assertIsNotNone(overlay_set_long.argtypes)
+        self.assertEqual(overlay_set_long.restype, ct.c_ssize_t)
 
         self.assertEqual(overlay.kernel.GetCurrentThreadId.argtypes, ())
         self.assertIsNotNone(overlay.kernel.GetCurrentThreadId.restype)
@@ -182,6 +194,93 @@ class TestOverlayWin32BindingsAndLifecycle(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             mgr.set_avatar_anchor("invalid_anchor")
+
+    def test_restore_applies_anchor_scale_and_pose(self):
+        mgr = window_manager.WindowManager()
+        ov = mgr.overlay
+        ov.restore("window", 75)
+        self.assertEqual(ov.anchor, "window")
+        self.assertEqual(ov.scale, 75)
+        self.assertEqual(ov.pose, "sitting")
+        state = ov.get_state()
+        self.assertEqual(state["anchor"], "window")
+        self.assertEqual(state["scale"], 75)
+        self.assertEqual(state["pose"], "sitting")
+        self.assertEqual(state["direction"], -1)
+
+        ov.restore("walk", 120)
+        self.assertEqual(ov.pose, "walking")
+        self.assertEqual(ov.get_state()["scale"], 120)
+
+    def test_prepare_form_hides_taskbar_via_win32_without_recreating_handle(self):
+        class StubHandle:
+            def ToInt64(self):
+                return 0x1234
+
+        class StubForm:
+            def __init__(self):
+                self.FormBorderStyle = "Sizable"
+                self.TopMost = False
+                self.MinimumSize = None
+                self.BackColor = None
+                self.TransparencyKey = None
+                self.Handle = StubHandle()
+                self.webview = SimpleNamespace(DefaultBackgroundColor=None, BackColor=None)
+
+            @property
+            def ShowInTaskbar(self):
+                return True
+
+            @ShowInTaskbar.setter
+            def ShowInTaskbar(self, value):
+                raise AssertionError("ShowInTaskbar must not be mutated after handle creation")
+
+        border_none = object()
+        fake_color = SimpleNamespace(FromArgb=MagicMock(return_value="color-key"))
+        fake_size = MagicMock(return_value="size-48x64")
+        fake_drawing = SimpleNamespace(Color=fake_color, Size=fake_size)
+        fake_border_enum = SimpleNamespace(**{"None": border_none})
+        fake_forms = SimpleNamespace(FormBorderStyle=fake_border_enum)
+        fake_system = SimpleNamespace(Drawing=fake_drawing, Windows=SimpleNamespace(Forms=fake_forms))
+
+        fake_user = MagicMock()
+        fake_user.GetWindowLongPtrW.return_value = overlay.WS_EX_APPWINDOW | 0x00080000
+        form = StubForm()
+        window = SimpleNamespace(native=form)
+
+        with patch.object(overlay, "WINDOWS", True), patch.object(overlay, "user", fake_user), patch.dict(
+            sys.modules,
+            {
+                "System": fake_system,
+                "System.Drawing": fake_drawing,
+                "System.Windows": fake_system.Windows,
+                "System.Windows.Forms": fake_forms,
+            },
+        ):
+            overlay.prepare_form(window)
+
+        self.assertIs(form.FormBorderStyle, border_none)
+        self.assertTrue(form.TopMost)
+        self.assertEqual(form.MinimumSize, "size-48x64")
+        self.assertEqual(form.BackColor, "color-key")
+        self.assertEqual(form.TransparencyKey, "color-key")
+        self.assertEqual(form.webview.DefaultBackgroundColor, "color-key")
+        self.assertEqual(form.webview.BackColor, "color-key")
+        fake_user.GetWindowLongPtrW.assert_called_once_with(0x1234, overlay.GWL_EXSTYLE)
+        fake_user.SetWindowLongPtrW.assert_called_once_with(
+            0x1234,
+            overlay.GWL_EXSTYLE,
+            0x00080000 | overlay.WS_EX_TOOLWINDOW,
+        )
+        fake_user.SetWindowPos.assert_called_once_with(
+            0x1234,
+            None,
+            0,
+            0,
+            0,
+            0,
+            overlay.SWP_NOMOVE | overlay.SWP_NOSIZE | overlay.SWP_NOZORDER | overlay.SWP_NOACTIVATE | overlay.SWP_FRAMECHANGED,
+        )
 
 
 if __name__ == "__main__":
