@@ -213,7 +213,18 @@
           <div class="card-body">
             <label class="visually-hidden" for="sticky-note-content">Текст заметки</label>
             <textarea class="clay-input notes-textarea" id="sticky-note-content" rows="4" placeholder="Запишите то, что хочется сохранить"></textarea>
-            <p class="telemetry-time" id="sticky-save-status" role="status"></p>
+            <div class="note-actions">
+              <p class="telemetry-time" id="sticky-save-status" role="status"></p>
+              <button class="clay-btn clay-btn-secondary clay-btn-sm" type="button"
+                      id="btn-note-markdown" title="Сохранить открытую заметку в папку Obsidian" disabled>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none"
+                     stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+                </svg>
+                <span>Для Obsidian · .md</span>
+              </button>
+            </div>
+            <p class="form-feedback" id="note-export-status" role="status"></p>
           </div>
         </article>
           <article class="clay-card desktop-widget telemetry-card" data-widget="system">

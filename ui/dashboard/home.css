@@ -285,6 +285,11 @@
 .desktop-widget .task-add-bar { margin-top: 10px; }
 .desktop-widget .tasks-list { max-height: 166px; }
 .desktop-widget .notes-textarea { resize: vertical; min-height: 82px; }
+.note-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 8px; }
+.note-actions #sticky-save-status { margin: 0; font-size: 11px; overflow-wrap: anywhere; }
+#btn-note-markdown { margin-left: auto; min-height: 29px; font-size: 12px; padding: 5px 10px; gap: 6px; }
+#note-export-status { margin: 6px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+#note-export-status:empty, .note-actions #sticky-save-status:empty { display: none; }
 .weather-city { min-height: 1.35em; color: var(--text-secondary); font-size: 13px; }
 .weather-temperature { font-weight: 725; font-size: clamp(39px, 5vw, 55px); line-height: 1.05; letter-spacing: -.06em; color: var(--text-primary); margin-top: 4px; }
 .weather-description { color: var(--text-secondary); font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }

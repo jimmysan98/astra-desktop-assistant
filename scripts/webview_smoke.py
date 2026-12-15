@@ -1,4 +1,5 @@
 """Hidden, local WebView2 integration. Never open audio devices or change user settings."""
+import argparse
 import os
 from pathlib import Path
 import sys
@@ -82,6 +83,22 @@ def main(folder):
 
             wait_for(avatar, "window.avatar?.isReady()", "avatar initialization")
             print("Overlay", avatar.evaluate_js("avatar.getViewer().vrm.meta.title"), flush=True)
+            # The real WebView/bridge writes only into this disposable profile.
+            note = folder / "Идеи.md"
+            with patch.object(dash, "create_file_dialog", return_value=(str(note),)) as picker:
+                dash.evaluate_js("""
+                    document.querySelector('[data-tab=desktop]').click();
+                    document.getElementById('btn-note-tab-ideas').click();
+                    const note = document.getElementById('sticky-note-content');
+                    note.value = 'Проверить [[Astra]]';
+                    note.dispatchEvent(new Event('input', {bubbles:true}));
+                    document.getElementById('btn-note-markdown').click();
+                    true
+                """)
+                wait_for(dash, "document.getElementById('note-export-status').textContent.includes('Идеи.md')", "Markdown")
+                picker.assert_called_once()
+                assert note.read_bytes() == 'Проверить [[Astra]]\n'.encode()
+                print("Markdown exported from WebView2, temporary file only", flush=True)
             dash.evaluate_js("document.querySelector('[data-tab=model]').click();true")
             wait_for(dash, "document.querySelector('#avatar-model')?.disabled === false", "preview ready")
             if api.get_avatar()["custom"]:
@@ -109,5 +126,11 @@ def main(folder):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--without-personal", action="store_true",
+                        help="Simulate a clean checkout without the private VRM")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        if args.without_personal:
+            settings.MODELS_DIR = Path(tmp) / "absent"
         main(Path(tmp))

@@ -59,6 +59,10 @@ class DesktopAPI:
                     names.append(name)
         return names, default_name
 
+    def save_note_markdown(self, tab, content):
+        from .note_export import export_markdown
+        return export_markdown(getattr(self, "dashboard_win", None), tab, content)
+
     def get_avatar(self):
         if not getattr(self, "_runtime", None):
             return {"kind": "3d", "custom": False}

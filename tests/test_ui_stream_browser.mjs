@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const ui = fileURLToPath(new URL('../ui/', import.meta.url));
+const hasWhite = existsSync(join(ui, 'avatar/assets/models/White_Haired_Girl.vrm'));
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 
 async function until(read, label, timeout = 12000) {
@@ -23,7 +24,7 @@ async function until(read, label, timeout = 12000) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-function installFixture() {
+function installFixture(hasWhite) {
   const fixture = window.fixture = { sockets: [], calls: [], hidden: false, config: 0, running: false, clickThrough: false };
   window.pywebview = { api: {} };
   const defaultSettings = { theme: 'obsidian', mode: 'chat', voice: 'xenia' };
@@ -62,6 +63,8 @@ function installFixture() {
 
   document.addEventListener('DOMContentLoaded', () => setTimeout(() => {
     window.pywebview.api = {
+      get_avatar: async () => hasWhite ? {kind:'3d', model:'white-haired-girl', custom:true}
+        : {kind:'2.5d', model:'kujira', custom:false},
       get_ws_config: async () => ({ url: 'ws://127.0.0.1:23000/v1', token: `mock-${++fixture.config}` }),
       get_profile: async () => mockProfile,
       get_microphones: async () => ['Микрофон (тест)'],
@@ -166,7 +169,7 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
 
   await command('Page.enable');
   await command('Network.enable');
-  await command('Page.addScriptToEvaluateOnNewDocument', { source: `(${installFixture})()` });
+  await command('Page.addScriptToEvaluateOnNewDocument', { source: `(${installFixture})(${hasWhite})` });
   await command('Emulation.setDeviceMetricsOverride', { width: 940, height: 620, deviceScaleFactor: 1, mobile: false });
   await navigate('dashboard/dashboard.html');
   assert.equal(await evaluate('document.querySelector("#btn-send-chat").disabled'), true);
@@ -252,11 +255,13 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   await click('#command-confirm-ok');
   await until(() => evaluate('fixture.calls.findLast(call => call[0] === "commands")[1].length === 2'), 'command deleted');
   await evaluate(`document.querySelector('#command-search').value = ''; document.querySelector('#command-search').dispatchEvent(new Event('input'));`);
-  await until(async () => (await content('#model-preview-status')).includes('Alicia Solid'), 'real VRM preview');
+  await until(async () => (await content('#model-preview-status')).includes(hasWhite ? 'White_Haired_Girl' : 'Kujira'), 'real model preview');
   const cleanup = await evaluate(`(async () => {
     const {VRMViewer} = await import('../avatar/vrm_viewer.js');
     const {loadModelPreview} = await import('./model_preview.mjs');
     const original = VRMViewer.prototype.loadModel;
+    const getAvatar = window.pywebview.api.get_avatar;
+    window.pywebview.api.get_avatar = async () => ({kind:'3d', model:'white-haired-girl', custom:true});
     let released = false, staleResize = false;
     VRMViewer.prototype.loadModel = async function () {
       this.resize = () => { staleResize = true; };
@@ -272,6 +277,7 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
       return released && !staleResize;
     } finally {
       VRMViewer.prototype.loadModel = original;
+      window.pywebview.api.get_avatar = getAvatar;
     }
   })()`);
   assert.equal(cleanup, true);
@@ -465,8 +471,10 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   await command('Emulation.setDeviceMetricsOverride', { width: 420, height: 600, deviceScaleFactor: 2, mobile: false });
   await navigate('avatar/avatar.html');
   await readySocket('avatar', 1);
-  await until(() => evaluate('window.avatar?.isReady()'), 'VRM overlay');
-  assert.equal(await evaluate('avatar.getViewer().renderer.getPixelRatio()'), 1.25);
+  await until(() => evaluate('window.avatar?.isReady()'), 'avatar overlay');
+  assert.equal(await evaluate('avatar.getViewer().model'), hasWhite ? 'white-haired-girl' : 'kujira');
+  if (hasWhite) assert.equal(await evaluate('avatar.getViewer().renderer.getPixelRatio()'), 1.25);
+  else assert.equal(await evaluate('avatar.getViewer().surface.classList.contains("kujira")'), true);
   await evaluate('document.querySelector("#drag-handle").dispatchEvent(new Event("dblclick"))');
   assert.equal(await evaluate('fixture.clickThrough'), true);
   await receive({ type: 'avatar.state', x: 5000, y: -5000, fullscreen: false });
@@ -474,7 +482,9 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
 
   await receive({ type: 'avatar.cue', emotion: 'happy', gesture: 'wave' });
   await until(() => evaluate('avatar.getViewer().vrm.expressionManager.getValue("happy") > 0.3'), 'emotion');
-  await until(() => evaluate('avatar.getViewer().vrm.humanoid.getNormalizedBoneNode("rightUpperArm").rotation.z > -0.7'), 'wave');
+  await until(() => evaluate(hasWhite
+    ? 'avatar.getViewer().vrm.humanoid.getNormalizedBoneNode("rightUpperArm").rotation.z > -0.7'
+    : 'Number.isFinite(avatarController.cues.waveStartedAt)'), 'wave');
   await receive({ type: 'avatar.state', x: 1, y: 1, fullscreen: true });
   assert.equal(await visible('#app-container'), false);
   assert.equal(await evaluate('avatarController.frameId === null && avatarController.frameTimer === null'), true);

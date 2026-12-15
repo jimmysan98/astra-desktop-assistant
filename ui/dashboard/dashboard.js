@@ -823,6 +823,7 @@ const DESKTOP_ACTIONS = {
 };
 
 function updateDesktopActions() {
+  updateNoteExport();
   for (const [id, action] of Object.entries(DESKTOP_ACTIONS)) get(id).disabled = !api?.[action];
   get('pill-clickthrough-toggle').disabled = !api?.toggle_click_through;
   document.querySelectorAll('.btn-jarvis-cmd').forEach((button) => { button.disabled = !api?.execute_jarvis_action; });
@@ -909,6 +910,11 @@ function writeLocal(key, data) {
   }
 }
 
+function updateNoteExport() {
+  const button = get('btn-note-markdown');
+  button.disabled = !api?.save_note_markdown || button.hasAttribute('aria-busy') || !get('sticky-note-content').value.trim();
+}
+
 function initPersonalWidgets() {
   const tasks = readLocal('astra_tasks', { plans: [], groceries: [] });
   const taskTabs = document.querySelectorAll('[data-task-tab]');
@@ -973,6 +979,8 @@ function initPersonalWidgets() {
 
   const notes = readLocal('astra_notes', { currentKey: 'groceries', groceries: '', ideas: '' });
   const textarea = get('sticky-note-content');
+  const exportButton = get('btn-note-markdown');
+  const exportStatus = get('note-export-status');
   const noteTabs = [['groceries', get('btn-note-tab-groceries')], ['ideas', get('btn-note-tab-ideas')]];
   function selectNote(key) {
     notes.currentKey = key;
@@ -982,11 +990,38 @@ function initPersonalWidgets() {
       button.setAttribute('aria-pressed', String(tab === key));
     }
     get('sticky-save-status').textContent = '';
+    exportStatus.textContent = '';
+    updateNoteExport();
   }
   for (const [key, button] of noteTabs) button.addEventListener('click', () => selectNote(key));
   textarea.addEventListener('input', () => {
     notes[notes.currentKey] = textarea.value;
-    get('sticky-save-status').textContent = writeLocal('astra_notes', notes) ? 'Сохранено' : 'Не удалось сохранить';
+    get('sticky-save-status').textContent = writeLocal('astra_notes', notes) ? 'Сохранено в Astra' : 'Не удалось сохранить в Astra';
+    exportStatus.textContent = '';
+    updateNoteExport();
+  });
+  exportButton.addEventListener('click', async () => {
+    if (exportButton.disabled) return;
+    const key = notes.currentKey;
+    const content = textarea.value;
+    exportButton.setAttribute('aria-busy', 'true');
+    updateNoteExport();
+    exportStatus.textContent = '';
+    const unchanged = () => notes.currentKey === key && textarea.value === content;
+    try {
+      const result = await api.save_note_markdown(key, content);
+      if (!unchanged() || result?.cancelled) return;
+      if (!result?.ok) {
+        feedback('note-export-status', result?.error || 'Не удалось сохранить Markdown.', 'error');
+      } else {
+        feedback('note-export-status', 'Сохранено в «' + result.name + '».');
+      }
+    } catch {
+      if (unchanged()) feedback('note-export-status', 'Не удалось сохранить Markdown.', 'error');
+    } finally {
+      exportButton.removeAttribute('aria-busy');
+      updateNoteExport();
+    }
   });
   selectNote(notes.currentKey === 'ideas' ? 'ideas' : 'groceries');
 

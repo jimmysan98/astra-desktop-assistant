@@ -15,6 +15,13 @@ function fixture() {
   ];
   window.qa = { runs: [], saves: [], flows: [], fail: false };
   window.pywebview = { api: {
+    save_note_markdown: async (tab, content) => {
+      (qa.exports ||= []).push([tab,content]);
+      if (qa.exportMode === 'slow') return new Promise(resolve => { qa.exportReady = resolve; });
+      if (qa.exportMode === 'cancel') return {cancelled:true};
+      if (qa.exportMode === 'error') return {error:'Нет доступа к папке.'};
+      return {ok:true, name:tab==='ideas' ? 'Идеи.md' : 'Покупки.md'};
+    },
     get_settings: async () => ({ theme: localStorage.getItem('astra_saved_theme') || 'obsidian', mode: 'chat', voice: 'xenia' }),
     get_profile: async () => ({ name: '', city: '', persona: '', provider: 'none', model: '', volume: 100,
       microphone: '', wake_name: 'Астра', wake_only: true, memory: false, web: false, auto_city: false,
@@ -55,6 +62,47 @@ function assertClean(events, origin) {
   const http = events.filter(e => e.method === 'Network.requestWillBeSent').map(e => e.params.request.url);
   assert.deepEqual(http.filter(url => /^https?:/.test(url) && !url.startsWith(origin + '/')), []);
 }
+
+test('Notes · Markdown export honours the active tab, cancellation and local edits',options,async t=>{
+  const {events,origin,evaluate:read,click,shot,setViewport} = await dashboard(t,'home');
+  await click('[data-tab=desktop]');
+  await until(()=>read("el('tab-desktop').classList.contains('active')"),'personal dashboard');
+  const save = '#btn-note-markdown';
+  const text = '- [ ] Чай\n- [x] Хлеб  \n[[Рецепты]]';
+  assert.ok(await read("el('btn-note-markdown').disabled"));
+  await read(`fill('sticky-note-content',${JSON.stringify(text)})`);
+  await until(()=>read("!el('btn-note-markdown').disabled"),'saved note ready');
+  await click(save);
+  await until(()=>read("el('note-export-status').textContent.includes('Покупки.md')"),'export feedback');
+  assert.deepEqual(await read('qa.exports'),[['groceries',text]]);
+  await click('#btn-note-tab-ideas');
+  assert.equal(await read("el('note-export-status').textContent"),'');
+  await read("fill('sticky-note-content','Оформить [[Проект]]');qa.exportMode='cancel'");
+  await click(save);
+  assert.equal(await read("el('note-export-status').textContent"),'');
+  await read("qa.exportMode='error'");
+  await click(save);
+  assert.equal(await read("el('note-export-status').dataset.tone"),'error');
+  assert.equal(await read("el('sticky-note-content').value"),'Оформить [[Проект]]');
+  await read("qa.exportMode='slow'");
+  await click(save);
+  await click(save);
+  assert.equal(await read("qa.exports.length"),4);
+  assert.ok(await read("el('btn-note-markdown').disabled"));
+  await click('#btn-note-tab-groceries');
+  await read("qa.exportReady({ok:true,name:'Идеи.md'})");
+  await until(()=>read("!el('btn-note-markdown').disabled"),'re-enable after picker');
+  assert.equal(await read("el('note-export-status').textContent"),'');
+  assert.equal(await read("el('sticky-note-content').value"),text);
+  assert.equal(await read("JSON.parse(localStorage.getItem('astra_notes')).ideas"),'Оформить [[Проект]]');
+  await read("qa.exportMode='ok'");
+  await click(save);
+  await read("el('btn-note-markdown').scrollIntoView({block:'center'})");
+  await shot('obsidian-export');
+  await setViewport(680,510,1.25);
+  assert.deepEqual(await read("overflow('.note-actions,#btn-note-markdown,[data-widget=notes]')"),[]);
+  assertClean(events,origin);
+});
 
 test('Narrow windows · navigation, actions, time inspector and seat preview', options, async t => {
   const { events, origin, evaluate:read, setViewport, navigate, click } = await dashboard(t,'flows');
