@@ -27,7 +27,15 @@ export async function initPreferences(api) {
     #preferences .pref-mic-head {display:flex;align-items:center;justify-content:space-between;gap:10px}
     #pf-level-pct {font-variant-numeric:tabular-nums;font-size:12px;color:var(--text-secondary)}
     #pf-mic-device {font-size:12px;color:var(--text-muted,var(--text-secondary))}
-    #pf-cloud:not([hidden]) {display:grid;gap:12px}
+    #pf-ai {grid-template-columns:minmax(0,1fr)}
+    #pf-cloud:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+    #pf-ai .model-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px}
+    #pf-ai .pref-key {display:flex;gap:8px;align-items:end;flex-wrap:wrap}
+    #pf-ai .pref-key label {flex:1 1 175px}
+    #pf-ai #pf-catalog-note {flex:1 1 155px;overflow-wrap:anywhere}
+    #pf-ai select {text-overflow:ellipsis}
+    #pf-ai #pf-local {line-height:1.65}
+    #preferences:has(#pf-ai:not([hidden])) .pref-save {position:static}
     #pf-mic-info {min-height:20px;font-weight:500}
     #pf-mic-info[data-state="speaking"] {color:#56c6a1}
     #pf-mic-info[data-state="recognizing"] {color:#e8b35c}
@@ -67,20 +75,28 @@ export async function initPreferences(api) {
       </section>
       <section class="settings-section-card control-card" id="pf-ai">
         <h2 class="settings-card-title">Модель чата</h2>
-        <label>Провайдер<select id="pf-provider">
+        <div class="model-fields">
+        <label>Провайдер<select id="pf-provider" disabled>
           <option value="none">Только команды · без ИИ</option><option value="deepseek">DeepSeek</option>
           <option value="openai">OpenAI · GPT</option><option value="xai">xAI · Grok</option>
           <option value="anthropic">Anthropic · Claude</option><option value="gemini">Google · Gemini</option>
           <option value="qwen">Qwen · Singapore</option><option value="openrouter">OpenRouter</option>
         </select></label>
-        <p id="pf-local">Речь распознаётся на компьютере. Для свободного диалога выберите облачный ИИ и сохраните API-ключ.</p>
+        <label>Модель<select id="pf-catalog" disabled><option>Без модели</option></select></label>
+        </div>
+        <p id="pf-local">Команды и озвучка работают без модели чата. Для диалога выберите провайдера, сохраните его ключ и выберите модель.</p>
         <div id="pf-cloud" hidden>
-          <p>После сохранения облачная модель получит сообщения, персонализацию и подходящие записи включённой памяти.</p>
-          <label>API-ключ<input type="password" autocomplete="new-password" id="pf-secret"></label>
-          <div class="pref-row"><button class="clay-btn" id="pf-add">Сохранить ключ</button><button class="clay-btn" id="pf-clear">Удалить</button></div>
-          <label>ID модели<input list="pf-options" id="pf-model" placeholder="Введите ID или выберите из каталога"></label>
-          <datalist id="pf-options"></datalist>
-          <button class="clay-btn" id="pf-refresh">Загрузить каталог</button>
+          <div class="pref-key">
+            <label>API-ключ<input type="password" autocomplete="new-password" id="pf-secret"></label>
+            <button class="clay-btn" id="pf-add">Сохранить ключ</button>
+            <button class="clay-btn" id="pf-clear">Удалить ключ</button>
+          </div>
+          <div class="pref-row">
+            <button class="clay-btn" id="pf-refresh" type="button">Загрузить каталог</button>
+            <p role="status" id="pf-catalog-note"></p>
+          </div>
+          <label id="pf-manual">ID модели вручную<input id="pf-model" maxlength="256" spellcheck="false" autocomplete="off" placeholder="Точный ID из кабинета провайдера"></label>
+          <p>После сохранения профиля провайдер получит сообщения, персонализацию и подходящие записи включённой памяти.</p>
         </div>
         <p id="pf-offline" hidden>Автономный запуск. Доступны команды и локальный голос. Для чата запустите run.bat.</p>
       </section>
@@ -129,21 +145,77 @@ export async function initPreferences(api) {
     if (result.error) throw new Error(result.error);
     return result;
   }
-  const {keys, offline, native, ...profile} = check(await api.get_profile());
+  const {keys = {}, offline, native, ...profile} = check(await api.get_profile());
   const provider = () => el('provider').value;
+  const catalogs = new Map();
+  const drafts = new Map();
+  let activeProvider = '', catalogRequest = 0;
+  const manual = '__manual__';
+  function catalogNote(message, error = false) {
+    el('catalog-note').textContent = message;
+    el('catalog-note').dataset.error = error ? 'yes' : 'no';
+  }
   function updateKeys(){
     el('secret').placeholder = keys[provider()] ? 'Ключ сохранён' : 'Ключ провайдера';
     el('brave').placeholder = keys.brave ? 'Ключ сохранён' : 'Ключ для веб-поиска';
+    el('clear').hidden = !keys[provider()];
+    el('add').textContent = keys[provider()] ? 'Заменить ключ' : 'Сохранить ключ';
   }
-  function switchModel(){
-    const local = provider() === 'none';
+  function renderCatalog() {
+    const id = provider();
+    const model = el('model').value.trim();
+    const select = el('catalog');
+    const choices = catalogs.get(id) || [];
+    const saved = id === profile.provider && profile.model;
+    const ids = new Set(choices);
+    if (saved) ids.add(saved);
+    if (id === 'none' || offline) {
+      select.replaceChildren(new Option(model || 'Без модели', model));
+      select.disabled = true;
+      return;
+    }
+    const options = Array.from(ids, value => new Option(value, value));
+    if (options.length) {
+      const prompt = new Option('Выберите модель', '');
+      prompt.disabled = true;
+      options.unshift(prompt);
+    }
+    options.push(new Option('Ввести ID вручную', manual));
+    select.replaceChildren(...options);
+    select.disabled = false;
+    select.value = ids.has(model) ? model : (model || !ids.size ? manual : '');
+    el('manual').hidden = select.value !== manual;
+    el('refresh').disabled = !keys[id] || !api.list_models;
+    el('refresh').textContent = catalogs.has(id) ? 'Обновить каталог' : 'Загрузить каталог';
+    catalogNote(!keys[id] ? 'Сначала сохраните API-ключ.' :
+      choices.length ? 'Доступно моделей · ' + choices.length :
+      'Загрузите список или укажите ID вручную.');
+  }
+  function switchModel() {
+    ++catalogRequest;
+    if (activeProvider && activeProvider !== 'none') drafts.set(activeProvider, el('model').value);
+    activeProvider = provider();
+    const local = activeProvider === 'none';
     el('cloud').hidden = local || offline;
-    el('local').hidden = !local && !offline;
+    el('local').hidden = !local || offline;
     el('secret').value = '';
-    el('model').value = provider() === profile.provider ? profile.model : '';
-    el('options').replaceChildren();
+    el('model').value = local ? '' : drafts.get(activeProvider) ??
+      (activeProvider === profile.provider ? profile.model : '');
     updateKeys();
+    renderCatalog();
   }
+  el('catalog').onchange = () => {
+    status('');
+    const selected = el('catalog').value;
+    el('manual').hidden = selected !== manual;
+    if (selected === manual) {
+      el('model').focus();
+      el('model').select();
+    } else {
+      el('model').value = selected;
+    }
+  };
+  el('model').oninput = () => status('');
   let listening = false, micError = '', level = 0, speaking = false, stateText = '';
   let defaultDevice = '', availableDevices = [], micRaf = null;
   function micStateKind() {
@@ -260,14 +332,21 @@ export async function initPreferences(api) {
     updateDeviceNote();
     return devices.length;
   }
-  try { await refreshDevices(profile.microphone); }
-  catch { status('Не удалось получить список устройств. Проверьте доступ к микрофону в Windows.', true); }
-  if (api.get_offline_stt_state) {
-    const mic = await api.get_offline_stt_state().catch(()=>({}));
-    listening = Boolean(mic.running);
-    micError = mic.error || '';
+  // Audio enumeration must not block the model picker or reset a saved input.
+  if (profile.microphone) el('microphone').add(new Option(profile.microphone, profile.microphone));
+  el('listen').disabled = el('microphone').disabled = el('devices').disabled = true;
+  async function initDevices() {
+    try { await refreshDevices(profile.microphone); }
+    catch { micError = 'Не удалось получить список микрофонов Windows.'; }
+    if (api.get_offline_stt_state) {
+      const mic = await api.get_offline_stt_state().catch(()=>({}));
+      listening = Boolean(mic.running);
+      micError = mic.error || micError;
+    }
+    el('microphone').disabled = el('devices').disabled = Boolean(native);
+    el('listen').disabled = !api.toggle_offline_stt;
+    micStatus(true);
   }
-  el('listen').disabled = !api.toggle_offline_stt;
   el('listen').onclick = async () => {
     const chosen = el('microphone').value;
     if (chosen !== profile.microphone) {
@@ -305,9 +384,9 @@ export async function initPreferences(api) {
     field[typeof v === 'boolean' ? 'checked':'value'] = v;
   }
   showExample();
-  el('microphone').disabled = native;
-  el('devices').disabled = native;
-  el('provider').onchange = switchModel;
+  void initDevices();
+  el('provider').disabled = Boolean(offline);
+  el('provider').onchange = () => { switchModel(); status(''); };
   el('offline').hidden = !offline;
   if (offline) for (const id of ['provider','web','auto_city','brave','add-brave','weather']) el(id).disabled=true;
   el('volume').oninput = () => { el('gain').value = el('volume').value+'%'; };
@@ -317,30 +396,51 @@ export async function initPreferences(api) {
   send('profile',profile);
   for (const brave of [true,false]) for (const remove of [true,false]){
     bind((remove?'clear':'add')+(brave?'-brave':''), async ()=>{
+      const service = brave ? 'brave' : provider();
       const field = el(brave?'brave':'secret');
       const key = field.value;
+      if (!remove && !key.trim()) throw new Error('Введите API-ключ.');
       field.value = '';
-      const res = check(await api.set_ai_key(brave?'brave':provider(),key,remove));
+      const res = check(await api.set_ai_key(service,key,remove));
       Object.assign(keys,res.keys);
+      catalogs.delete(service);
       if(res.reset) {
         profile.provider = 'none';
         profile.model = '';
-        el('provider').value = 'none';
-        switchModel();
+        if (provider() === service) {
+          el('provider').value = 'none';
+          switchModel();
+        }
         send('profile',profile);
+      }
+      if (!brave && provider() === service) {
+        ++catalogRequest;
+        renderCatalog();
       }
       updateKeys();
       status(remove?'Ключ удалён':'Ключ сохранён в профиле Windows');
     });
   }
-  bind('refresh',async ()=>{
+  el('refresh').onclick = async () => {
     const selected = provider();
-    const res = check(await api.list_models(selected));
-    if (provider() !== selected) return status('');
-    el('options').replaceChildren(...res.models.map(id=>new Option(id,id)));
-    status('Моделей в каталоге · '+res.models.length);
-    el('model').focus();
-  });
+    if (!keys[selected] || offline || selected === 'none') return;
+    const request = ++catalogRequest;
+    el('refresh').disabled = true;
+    catalogNote('Загружаю модели…');
+    try {
+      const res = await api.list_models(selected);
+      if (request !== catalogRequest) return;
+      const models = check(res).models;
+      if (!Array.isArray(models) || !models.length) throw new Error('Каталог пуст. Укажите ID вручную.');
+      catalogs.set(selected, models);
+      renderCatalog();
+      el('catalog').focus();
+    } catch (e) {
+      if (request === catalogRequest) catalogNote(e.message || 'Каталог недоступен. Укажите ID вручную.', true);
+    } finally {
+      if (request === catalogRequest) el('refresh').disabled = false;
+    }
+  };
   bind('save',async ()=>{
     const next = {};
     for (const [k,v] of Object.entries(profile)) {
@@ -349,6 +449,10 @@ export async function initPreferences(api) {
       next[k] = typeof v === 'boolean' ? field.checked : typeof v === 'number' ? Number(field.value) : k === 'microphone' ? field.value : field.value.trim();
     }
     if (!next.wake_name) next.wake_name = el('wake_name').value = 'Астра';
+    if (!offline && next.provider !== 'none') {
+      if (el('secret').value.trim() || !keys[next.provider]) throw new Error('Сначала сохраните API-ключ провайдера.');
+      if (!next.model) throw new Error('Выберите модель из списка или введите ID вручную.');
+    }
     check(await api.save_profile(next));
     Object.assign(profile,next);
     updateDeviceNote();

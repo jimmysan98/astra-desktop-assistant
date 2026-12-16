@@ -204,9 +204,9 @@ test('S1.4 Flow Editor, Dashboard layout, mic.level, 2.5D/VRM & XSS defense in i
     }
     if (w === 1440) {
       await click('[data-tab="model"]');
-      await until(() => evaluate('!document.querySelector("#avatar-kind").disabled'), 'avatar-kind enabled');
+      await until(() => evaluate('!document.querySelector("#avatar-model").disabled'), 'character library enabled');
       // Switch to 2.5D mode in preview & test anchor selector
-      await evaluate(`{ const sel = document.querySelector('#avatar-kind'); sel.value = '2.5d'; sel.dispatchEvent(new Event('change')); }`);
+      await click('#avatar-model [data-model=kujira]');
       await until(async () => (await content('#model-preview-status')).includes('2.5D'), '2.5D preview status');
       await evaluate(`{ const anc = document.querySelector('#avatar-anchor'); anc.value = 'window'; anc.dispatchEvent(new Event('change')); }`);
       await until(() => evaluate('fixture.anchorCalls.length > 0'), 'anchor rpc');
