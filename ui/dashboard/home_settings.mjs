@@ -112,8 +112,8 @@ export function renderProfile(profile) {
   }
   const offline = get('pf-offline')?.hidden === false;
   const active = profile.provider && profile.provider !== 'none' && !offline;
-  const provider = Array.from(get('pf-provider')?.options || []).find(o => o.value === profile.provider);
-  const label = active ? provider?.label || profile.provider : 'Только команды';
+  const provider = Array.from(get('pf-providers')?.children || []).find(o => o.dataset.provider === profile.provider);
+  const label = active ? provider?.textContent || profile.provider : 'Только команды';
   get('agent-provider').textContent = label;
   get('ai-provider-name').textContent = label;
   get('ai-provider-hint').textContent = active ? profile.model || 'Модель по умолчанию'

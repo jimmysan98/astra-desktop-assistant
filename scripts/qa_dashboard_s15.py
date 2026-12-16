@@ -23,8 +23,8 @@ import webview
 TITLE = "Astra S1.5 QA"
 
 
-def capture_test_window(args, profile):
-    """Use agent-desktop in observation mode, limited to the window of this exact process."""
+def capture_test_window(args, profile, window):
+    """Use agent-desktop only on the disposable QA window belonging to this process."""
     cli = shutil.which("agent-desktop.cmd") or shutil.which("agent-desktop")
     if not cli:
         raise RuntimeError("Требуется agent-desktop в PATH.")
@@ -35,7 +35,7 @@ def capture_test_window(args, profile):
                                 timeout=25, cwd=args.capture_dir, creationflags=subprocess.CREATE_NO_WINDOW)
         response = json.loads(result.stdout)
         if result.returncode or not response.get("ok"):
-            raise RuntimeError(f"agent-desktop {params[0]} — {response.get('error', {}).get('code', 'error')}")
+            raise RuntimeError(f"agent-desktop {params[0]} — {response.get('error', {})}")
         return response["data"]
 
     args.capture_dir.mkdir(parents=True, exist_ok=True)
@@ -48,7 +48,7 @@ def capture_test_window(args, profile):
         raise RuntimeError("Не удалось однозначно определить окно QA.")
     target = ["--window-id", windows[0]["id"]]
     expected = {"flows": "button:Новая команда", "workshop": "link:Новый сценарий",
-                "editor": "button:Симуляция", "model": "button:Помахать"}
+                "editor": "button:Симуляция", "model": "button:Помахать", "chat": "button:Сохранить профиль"}
     tree = observe("snapshot", "-i", *target, "--max-depth", "35", "--timeout-ms", "6000",
                    "--wait-for", expected[args.page], "--wait-timeout", "8000")
     if not tree["complete"] or tree["window"]["title"] != TITLE:
@@ -58,6 +58,38 @@ def capture_test_window(args, profile):
         label = ("-lying" if args.lying else "") + ("-taskbar" if args.taskbar else "")
     zoom = "-125" if args.zoom != 1 else ""
     filename = f"webview2-{args.page}{label}-{args.width}x{args.height}{zoom}.png"
+    if args.page == "chat":
+        observe("screenshot", *target, filename.replace("chat-", "providers-"))
+        def click_button(selector, verify):
+            window.evaluate_js("document.querySelector(%s).scrollIntoView({block:'center',behavior:'instant'}); true" %
+                               json.dumps(selector))
+            time.sleep(.25)
+            label = window.evaluate_js("""(() => {
+                const element = document.querySelector(%s);
+                if (!element || element.disabled) return null;
+                const box = element.getBoundingClientRect();
+                const x = box.left + box.width / 2, y = box.top + box.height / 2;
+                if (!element.contains(document.elementFromPoint(x,y))) return null;
+                return element.textContent.trim();
+            })()""" % json.dumps(selector))
+            if not label:
+                observe("screenshot", *target, "qa-button-" + filename)
+                raise RuntimeError(f"Недоступная кнопка {selector}")
+            entries = observe("find", *target, "--name", label, "--exact", "--role", "button")["matches"]
+            if len(entries) != 1:
+                raise RuntimeError(f"Не найден элемент {label}")
+            observe("click", entries[0]["ref_id"])
+            for _ in range(40):
+                if window.evaluate_js(verify):
+                    print("agent-desktop click", selector, "ok", flush=True)
+                    return
+                time.sleep(.05)
+            raise RuntimeError(f"После нажатия состояние не изменилось {selector}")
+
+        click_button("[data-provider=gemini]", "document.getElementById('pf-provider').value === 'gemini'")
+        click_button("#pf-refresh", "document.querySelectorAll('#pf-catalog button').length === 2")
+        click_button("#pf-catalog button:last-child", "document.getElementById('pf-model').value === 'demo-pro'")
+        click_button("#pf-save", "document.getElementById('pf-status').textContent === 'Профиль сохранён'")
     image = observe("screenshot", *target, filename)
     if not (args.capture_dir / filename).is_file():
         raise RuntimeError("Снимок окна не сохранён.")
@@ -140,11 +172,24 @@ class Assets(SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+class ChatDemoBridge(DemoBridge):
+    def get_profile(self):
+        return dict(super().get_profile(), offline=False, keys={"gemini": True})
+
+    def list_models(self, provider):
+        assert provider == "gemini"
+        return {"models": ["demo-flash", "demo-pro"]}
+
+    def save_profile(self, profile):
+        assert (profile["provider"], profile["model"]) == ("gemini", "demo-pro")
+        return {"ok": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--width", type=int, default=1080)
     parser.add_argument("--height", type=int, default=720)
-    parser.add_argument("--page", choices=("flows", "workshop", "editor", "model"), default="flows")
+    parser.add_argument("--page", choices=("flows", "workshop", "editor", "model", "chat"), default="flows")
     parser.add_argument("--long", action="store_true", help="Use a 16-command list")
     parser.add_argument("--inspector", action="store_true", help="Inspect a time range node")
     parser.add_argument("--taskbar", action="store_true", help="Use the simulated taskbar")
@@ -163,7 +208,8 @@ def main():
         Thread(target=server.serve_forever, daemon=True).start()
         page = "flow_editor.html?flow=flow_work_mode" if args.page == "editor" else f"dashboard.html?tab={args.page}"
         url = f"http://127.0.0.1:{server.server_port}/dashboard/{page}"
-        window = webview.create_window(TITLE, url, js_api=DemoBridge(args.empty, args.long),
+        demo = ChatDemoBridge if args.page == "chat" else DemoBridge
+        window = webview.create_window(TITLE, url, js_api=demo(args.empty, args.long),
                                        width=args.width, height=args.height, min_size=(420, 420),
                                        focus=False, frameless=True, easy_drag=True, background_color="#13141b")
         done = Event()
@@ -184,6 +230,13 @@ def main():
                     window.native.Invoke(Action(apply_zoom))
                 if args.page == "model":
                     window.evaluate_js("""document.querySelector('[data-tab="model"]').click();true""")
+                if args.page == "chat":
+                    window.evaluate_js("document.querySelector('[data-tab=settings]').click();true")
+                    for _ in range(50):
+                        if window.evaluate_js("!!document.querySelector('[data-section=pf-ai]')"):
+                            break
+                        time.sleep(.1)
+                    window.evaluate_js("document.querySelector('[data-section=pf-ai]').click();true")
                 if args.inspector and args.page == "editor":
                     window.evaluate_js("""document.querySelector('.palette-item[data-node-key=time_range]').click();true""")
                 if args.page == "workshop" and not args.empty:
@@ -228,7 +281,7 @@ def main():
                         else:
                             raise TimeoutError("WebView2 не подтвердил изменение масштаба")
                     print("CSS", window.evaluate_js("[innerWidth,innerHeight,devicePixelRatio]"), flush=True)
-                    capture_test_window(args, profile)
+                    capture_test_window(args, profile, window)
                 else:
                     done.wait(args.timeout)
             except Exception as error:
