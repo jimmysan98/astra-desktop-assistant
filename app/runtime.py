@@ -183,7 +183,7 @@ class Runtime:
             if (generation != self._listening_generation or not self.core.capture_running()
                     or thread_id != self.services.thread_id):
                 return
-            if not self.services.addressed(text)[0]:
+            if not self.services.accepts_speech(text):
                 self.pipeline.emit("mic.state", running=True, message="Жду обращения по имени")
                 return
             self.pipeline.emit("mic.state", running=True, message="Слушаю")
@@ -251,9 +251,10 @@ class Runtime:
                 return await self.pipeline.run(
                     turn_id, epoch, text=msg.get("text", ""), pcm=pcm, thread_id=thread_id,
                     transcript=msg.get("transcript") if kind == "speech" else None,
-                    recognized_ms=msg.get("stt_ms") if kind == "speech" else None,
+                    recognized_ms=msg.get("stt_ms", 0) if kind == "speech" and not pcm else None,
                     vad_ms=msg.get("vad_ms"), mode=msg.get("mode", config.mode),
                     voice=voice, speak_only=speak_only,
+                    launch=msg.get("launch") if speak_only else None,
                 )
 
             def finished(task):
@@ -267,7 +268,7 @@ class Runtime:
             self.tasks.add(self.turn)
             self.turn.add_done_callback(finished)
 
-    def submit(self, text, voice=None, *, speak_only=False):
+    def submit(self, text, voice=None, *, speak_only=False, launch=None):
         if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > 8192:
             raise ValueError("Expected 1..8192 UTF-8 bytes")
         if not self._accepting_turns():
@@ -275,6 +276,8 @@ class Runtime:
         turn_id = uuid.uuid4().hex
         msg = {"type": "speak" if speak_only else "chat.send", "text": text,
                "voice": voice, "id": turn_id, "thread_id": self.services.thread_id}
+        if launch is not None:
+            msg["launch"] = launch
         self.loop.call_soon_threadsafe(self.handle, msg, b"")
         return {"queued": True, "id": turn_id}
 

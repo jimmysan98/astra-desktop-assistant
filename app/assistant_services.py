@@ -15,7 +15,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 from .providers.llm import _MODES
-from .action_targets import local_executable, web_url
+from .action_targets import CommandLaunch, LAUNCH_REPLIES, local_executable, web_url
 from .avatar_library import AvatarLibrary, KINDS
 from .overlay import ANCHORS, LYING_TO_SITTING
 from . import cloud_ai
@@ -64,7 +64,7 @@ def validate_commands(rows):
         raise ValueError("Допускается до 200 команд.")
     result = {}
     for item in rows:
-        if (not isinstance(item, dict) or set(item) != set(EXAMPLE)
+        if (not isinstance(item, dict) or set(item) - {"reply"} != set(EXAMPLE)
                 or type(item["enabled"]) is not bool
                 or not all(isinstance(item[k], str) for k in ("phrase", "action", "target"))):
             raise ValueError("Проверьте поля команды.")
@@ -75,6 +75,14 @@ def validate_commands(rows):
         if not target or len(target) > 1024 or "\0" in target:
             raise ValueError("Проверьте значение действия.")
         action = item["action"]
+        if "reply" in item:
+            reply = item["reply"]
+            if (action not in LAUNCH_REPLIES or not isinstance(reply, str) or len(reply) > 180
+                    or (reply and not any(ch.isalnum() for ch in reply))
+                    or re.search(r"[\x00-\x1f\x7f]|\[(?:emotion|gesture):", reply)):
+                raise ValueError("Ответ перед запуском должен содержать до 180 символов обычного текста.")
+            # Absent = built-in response for old rows. Empty = deliberately silent.
+            item = dict(item, reply=reply.strip())
         if action == "steam":
             if not re.fullmatch("[1-9][0-9]{0,9}", target):
                 raise ValueError("Укажите числовой App ID игры Steam.")
@@ -297,10 +305,10 @@ class AssistantServices:
     async def aclose(self):
         await self.cloud.aclose()
 
-    def addressed(self, text):
+    def addressed(self, text, *, strict=False):
         """Strip just a whole, initial invocation. Preserve the user's casing."""
         name = normalize(self.profile["wake_name"])
-        aliases = ("астра", "джарвис", "astra", "jarvis") if name == "астра" else (name,)
+        aliases = ("астра", "джарвис", "astra", "jarvis") if name == "астра" and not strict else (name,)
         line = text.strip()
         query = line.lower().replace("ё", "е")
         for alias in aliases:
@@ -311,28 +319,86 @@ class AssistantServices:
                 return True, line[matched.end():]
         return False, line
 
-    def action(self, text, core):
-        from .pipeline import local_action
+    def speech_address(self, text):
+        """Require the selected name for a spoken launch, including in free chat."""
         called, line = self.addressed(text)
+        if not called:
+            # Also accept "хочу играть, Астра" for an exact saved launch only.
+            name = normalize(self.profile["wake_name"])
+            suffix = r"[\s-]+".join(map(re.escape, re.split(r"[\s-]+", name)))
+            match = re.search(r"[\s,.:!?…—–]+" + suffix + r"[.!?…\s]*$", line.lower().replace("ё", "е"))
+            if match:
+                phrase = line[:match.start()]
+                candidate = self.commands.get(normalize(phrase))
+                if candidate and candidate["enabled"] and candidate["action"] in LAUNCH_REPLIES:
+                    return True, phrase
+        row = self.commands.get(normalize(line))
+        if row and row["enabled"] and row["action"] in LAUNCH_REPLIES:
+            return self.addressed(text, strict=True)[0], line
+        return called, line
+
+    def accepts_speech(self, text):
+        called, line = self.speech_address(text)
+        row = self.commands.get(normalize(line))
+        needs_name = self.profile["wake_only"] or (row and row["enabled"] and row["action"] in LAUNCH_REPLIES)
+        return called or not needs_name
+
+    def plan_action(self, text, core, *, microphone=False):
+        from .pipeline import local_action
+        called, line = self.speech_address(text) if microphone else self.addressed(text)
         if called and not line:
             return "Слушаю."
         phrase = normalize(line)
         row = self.commands.get(phrase)
         if row:
             # A disabled custom phrase must not fall through to a built-in system action.
-            return self.execute(row) if row["enabled"] else None
+            if not row["enabled"]:
+                return None
+            if row["action"] == "say":
+                return row["target"]
+            if microphone and not called:
+                raise asyncio.CancelledError
+            return self.prepare_launch(row)
         allow_default_wake = not called and normalize(self.profile["wake_name"]) == "астра"
         return local_action(line, core, allow_default_wake=allow_default_wake)
+
+    def action(self, text, core):
+        """Synchronous local API. The voice pipeline defers launches until playback ends."""
+        result = self.plan_action(text, core)
+        return self.finish_launch(result) if isinstance(result, CommandLaunch) else result
+
+    def prepare_launch(self, row):
+        problem = self.launch_error(row)
+        if problem:
+            return problem
+        return CommandLaunch(normalize(row["phrase"]), row.copy(), self.thread_id, self.profile["wake_name"])
+
+    def finish_launch(self, launch, cancelled=None):
+        with self.lock:
+            current = self.commands.get(launch.key)
+            if ((cancelled and cancelled.is_set()) or launch.thread_id != self.thread_id
+                    or launch.wake_name != self.profile["wake_name"] or current != launch.row
+                    or not current["enabled"]):
+                raise asyncio.CancelledError
+            return self.execute(current)
+
+    @staticmethod
+    def launch_error(row):
+        action, target = row["action"], row["target"]
+        if action == "url" and offline():
+            return "Открытие сайтов отключено при автономном запуске."
+        if action == "app" and not local_path(target).is_file():
+            return "Файл программы не найден. Измените путь в командах."
+        return None
 
     @staticmethod
     def execute(row):
         action, target = row["action"], row["target"]
         if action == "say":
             return target
-        if action == "url" and offline():
-            return "Открытие сайтов отключено при автономном запуске."
-        if action == "app" and not local_path(target).is_file():
-            return "Файл программы не найден. Измените путь в командах."
+        problem = AssistantServices.launch_error(row)
+        if problem:
+            return problem
         try:
             os.startfile("steam://rungameid/" + target if action == "steam" else target)
         except OSError:

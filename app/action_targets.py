@@ -1,6 +1,7 @@
 """Targets shared by profile commands and the desktop flow executor."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,25 @@ from urllib.parse import urlsplit
 _SYSTEM_APPS = {"notepad.exe", "calc.exe", "mspaint.exe"}
 _EXE_ERROR = "Укажите один полный локальный путь к файлу .exe без аргументов."
 _URL_ERROR = "Укажите адрес HTTP или HTTPS без имени пользователя и пароля."
+
+LAUNCH_REPLIES = {
+    "steam": "Сейчас открою игру.",
+    "app": "Сейчас запущу программу.",
+    "url": "Сейчас открою сайт.",
+}
+
+
+@dataclass(frozen=True)
+class CommandLaunch:
+    """Snapshot of a saved command, never constructed from generated text."""
+    key: str
+    row: dict
+    thread_id: str
+    wake_name: str
+
+    @property
+    def reply(self) -> str:
+        return self.row.get("reply", LAUNCH_REPLIES[self.row["action"]])
 
 
 def web_url(value: str) -> str:

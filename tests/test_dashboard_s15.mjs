@@ -37,7 +37,7 @@ function fixture() {
       qa.saves.push(next);
       return { ok: true };
     },
-    run_command: async (phrase) => { qa.runs.push(phrase); return { ok: true }; },
+    run_command: async (phrase, announce) => { qa.runs.push(phrase); qa.announce = announce; return { ok: true }; },
     execute_flow: async (payload) => { qa.flows.push(payload); return { success: false, error: 'Тестовый отказ', executed_nodes: [], log: [] }; },
   } };
   window.el = id => document.getElementById(id);
@@ -62,6 +62,47 @@ function assertClean(events, origin) {
   const http = events.filter(e => e.method === 'Network.requestWillBeSent').map(e => e.params.request.url);
   assert.deepEqual(http.filter(url => /^https?:/.test(url) && !url.startsWith(origin + '/')), []);
 }
+
+test('Commands · spoken launch, voice, custom and silent replies, restore default', options, async t => {
+  const {events, origin, evaluate:read, setViewport, navigate, click, shot, content} = await dashboard(t, 'flows');
+  await until(() => read("el('command-list').children.length === 4"), 'commands');
+  assert.ok(await read("el('command-before').hidden"));
+  await click('[data-command-index="2"]');
+  await click('#command-enabled');
+  assert.ok(await read("!el('command-before').hidden && el('command-announce').checked"));
+  assert.equal(await read("el('command-reply').placeholder"), 'Сейчас открою игру.');
+  assert.match(await content('#command-voice-name'), /Локально.*Ксения/);
+  await read("fill('command-reply','Хорошо, открываю игру.')");
+  await click('#command-save');
+  await until(() => read("qa.saves.at(-1)?.[2].reply === 'Хорошо, открываю игру.'"), 'custom reply saved');
+  await click('[data-command-index="0"]');
+  await read("dispatchEvent(new CustomEvent('astra-profile',{detail:{wake_name:'Луна',wake_only:false}}))");
+  await click('[data-command-index="2"]');
+  assert.match(await content('#command-feedback'), /Луна, Хочу играть/);
+  await shot('command-launch');
+  await click('#command-run');
+  await click('#command-confirm-ok');
+  await until(() => read("qa.announce === true"), 'manual button queues speech too');
+  await click('#command-announce');
+  await click('#command-save');
+  await until(() => read("qa.saves.at(-1)?.[2].reply === ''"), 'silent command');
+  await navigate('dashboard/dashboard.html?tab=flows&reload=1');
+  await until(() => read("el('command-list').children.length === 4"), 'commands reloaded');
+  await click('[data-command-index="2"]');
+  assert.ok(await read("!el('command-announce').checked && el('command-reply').disabled"));
+  await click('#command-announce');
+  await click('#command-save');
+  await until(() => read("qa.saves.length && !('reply' in qa.saves.at(-1)[2])"), 'restore default');
+  for (const [width,height] of [[1024,640],[819,512],[655,512]]) {
+    await setViewport(width,height);
+    assert.deepEqual(await read('overflow(".command-canvas,.command-reply-head,.command-foot,.command-node")'), []);
+    assert.ok(await read("el('command-save').getBoundingClientRect().bottom <= document.querySelector('.astra-utility').getBoundingClientRect().top"));
+    if (width === 819) await shot('command-launch-narrow');
+  }
+  await click('#command-voice');
+  assert.ok(await read("el('tab-voice').classList.contains('active')"));
+  assertClean(events, origin);
+});
 
 test('Notes · Markdown export honours the active tab, cancellation and local edits',options,async t=>{
   const {events,origin,evaluate:read,click,shot,setViewport} = await dashboard(t,'home');

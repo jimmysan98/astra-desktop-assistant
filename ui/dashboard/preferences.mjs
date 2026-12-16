@@ -282,7 +282,7 @@ export async function initPreferences(api) {
     const name = el('wake_name').value.trim() || 'Астра';
     el('example').textContent = el('wake_only').checked ?
       'Начните фразу с имени. Например, «' + name + ', который час?». Распознавание идёт на компьютере.' :
-      'Можно говорить сразу или обратиться по имени. Например, «' + name + ', который час?».';
+      'В чате можно говорить сразу. Для запуска игр, программ и сайтов нужно имя. Например, «' + name + ', хочу играть».';
     micStatus();
   }
   el('wake_name').oninput = el('wake_only').onchange = showExample;

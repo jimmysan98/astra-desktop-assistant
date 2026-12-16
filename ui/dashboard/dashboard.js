@@ -279,6 +279,11 @@ function renderSettings() {
   get('btn-test-tts-speak').disabled = settingsBusy || voicePreviewBusy || !savedSettings ||
     !playable(draft.voice) || !api?.speak_text;
   library?.refresh();
+  const savedVoice = Array.from(get('voice-select').options).find(option => option.value === savedSettings?.voice);
+  if (savedVoice) {
+    const label = savedVoice.text.replace(/\s*\([^)]*\)$/, '');
+    get('command-voice-name').textContent = (savedVoice.value.includes(':') ? 'Облако · ' : 'Локально · ') + label;
+  }
   get('voice-save').disabled = !editable || !playable(draft.voice) || !settingsChanged();
   const save = get('save-settings');
   save.disabled = settingsBusy || !(savedSettings ? api?.save_settings : api?.get_settings);
@@ -740,6 +745,7 @@ function handleMessage(message) {
     return;
   }
   if (type === 'voice.done' || type === 'error' || type === 'warning') {
+    if (commands?.receive(message)) return;
     if (voicePreviewId && id === voicePreviewId) {
       showVoiceEvent(message);
       return;

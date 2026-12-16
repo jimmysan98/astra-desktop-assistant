@@ -285,7 +285,7 @@ class DesktopAPI:
             return []
         return list(self._runtime.services.commands.values())
 
-    def run_command(self, phrase):
+    def run_command(self, phrase, announce=False):
         runtime = getattr(self, "_runtime", None)
         if not runtime:
             return {"error": "Локальный сервис не запущен."}
@@ -300,6 +300,17 @@ class DesktopAPI:
             if not isinstance(result, dict) or result.get("queued") is not True:
                 return {"error": "Не удалось поставить фразу в очередь."}
             return {"ok": True, "message": "Фраза передана на озвучку."}
+        if announce and row.get("reply") != "" and runtime.services.profile["volume"]:
+            launch = runtime.services.prepare_launch(row)
+            if isinstance(launch, str):
+                return {"error": launch}
+            try:
+                result = runtime.submit(launch.reply, speak_only=True, launch=launch)
+            except (RuntimeError, ValueError):
+                return {"error": "Голосовой сервис недоступен."}
+            if not isinstance(result, dict) or result.get("queued") is not True:
+                return {"error": "Не удалось поставить команду в очередь."}
+            return {"ok": True, "message": "Запуск после озвучки.", "id": result.get("id")}
         message = runtime.services.execute(row)
         return {"ok": True, "message": message} if message == "Готово." else {"error": message}
 

@@ -8,6 +8,7 @@ const actions = {
   app: { label: 'Путь к программе', placeholder: 'C:\\Программы\\Приложение.exe', icon: 'desktop', title: 'Программа' },
   say: { label: 'Текст для озвучки', placeholder: 'Готова, можем начинать.', icon: 'wave', title: 'Озвучка' },
 };
+const replies = { steam: 'Сейчас открою игру.', app: 'Сейчас запущу программу.', url: 'Сейчас открою сайт.' };
 
 const presets = [
   ['Хочу играть', 'steam', '570', 'Dota 2 · Steam'],
@@ -71,6 +72,8 @@ export function initCommands() {
   const action = get('command-action');
   let target = get('command-target');
   const enabled = get('command-enabled');
+  const announce = get('command-announce');
+  const reply = get('command-reply');
   const search = get('command-search');
   let api;
   let commands = [];
@@ -78,7 +81,8 @@ export function initCommands() {
   let loaded = false;
   let busy = false;
   let deleted = null;
-  let wakeName = '';
+  let wakeName = 'Астра', wakeOnly = false;
+  let playing = null;
   let filter = 'all';
   let previousAction = action.value;
   const targets = new Map();
@@ -100,12 +104,24 @@ export function initCommands() {
   }
 
   function draft() {
-    return { phrase: phrase.value.trim(), action: action.value, target: target.value.trim(), enabled: enabled.checked };
+    const row = { phrase: phrase.value.trim(), action: action.value, target: target.value.trim(), enabled: enabled.checked };
+    if (row.action !== 'say') {
+      if (!announce.checked) row.reply = '';
+      else if (reply.value.trim()) row.reply = reply.value.trim();
+    }
+    return row;
   }
 
   function dirty() {
     const saved = commands[selected] || emptyCommand;
-    return Object.entries(draft()).some(([key, value]) => saved[key] !== value);
+    const row = draft();
+    return saved.reply !== row.reply || Object.entries(row).some(([key, value]) => saved[key] !== value);
+  }
+
+  function showReply() {
+    get('command-before').hidden = action.value === 'say';
+    reply.disabled = !announce.checked;
+    reply.placeholder = replies[action.value] || '';
   }
 
   function nameTarget() {
@@ -126,6 +142,7 @@ export function initCommands() {
     target.spellcheck = multiline;
     target.inputMode = action.value === 'steam' ? 'numeric' : action.value === 'url' ? 'url' : 'text';
     browse.hidden = action.value !== 'app' || !api?.choose_command_file;
+    showReply();
     previousAction = action.value;
   }
 
@@ -155,7 +172,7 @@ export function initCommands() {
     if (dirty()) return 'Есть несохранённые изменения';
     if (!commands[selected]) return 'Укажите фразу и выберите действие';
     if (!enabled.checked) return 'Команда выключена';
-    return 'Скажите «' + (wakeName ? wakeName + ', ' : '') + phrase.value.trim() + '»';
+    return 'Скажите «' + (wakeOnly || action.value !== 'say' ? wakeName + ', ' : '') + phrase.value.trim() + '»';
   }
 
   function renderList() {
@@ -223,6 +240,8 @@ export function initCommands() {
     phrase.value = row.phrase;
     action.value = row.action;
     targets.clear();
+    reply.value = row.reply || '';
+    announce.checked = row.reply !== '';
     nameTarget();
     target.value = row.target;
     enabled.checked = row.enabled;
@@ -299,8 +318,9 @@ export function initCommands() {
     renderAvailability();
     note('Запуск…');
     try {
-      const result = await api.run_command(row.phrase);
+      const result = await api.run_command(row.phrase, row.action !== 'say' && row.reply !== '');
       if (result?.ok !== true) throw new Error(result?.error || 'Не удалось выполнить команду.');
+      playing = result.id ? { id: result.id, row, warning: '' } : null;
       note(result.message || 'Команда запущена.');
     } catch (error) {
       note(error?.message || 'Не удалось выполнить команду.', true);
@@ -318,7 +338,8 @@ export function initCommands() {
   }
 
   window.addEventListener('astra-profile', ({ detail }) => {
-    wakeName = detail?.wake_only ? detail.wake_name || 'Астра' : '';
+    wakeName = detail?.wake_name || 'Астра';
+    wakeOnly = Boolean(detail?.wake_only);
     if (loaded && !busy && !dirty()) note(hint());
   });
 
@@ -394,6 +415,7 @@ export function initCommands() {
   discard.addEventListener('click', () => select(selected, true));
   search.addEventListener('input', renderList);
   form.addEventListener('input', edited);
+  announce.addEventListener('change', showReply);
   action.addEventListener('change', () => {
     if (action.value === previousAction) return;
     targets.set(previousAction, target.value);
@@ -448,7 +470,18 @@ export function initCommands() {
       if (!fields.disabled) form.requestSubmit();
     }
   });
-  return { connect(bridge) {
+  return { receive(message) {
+    if (!playing || playing.id !== message.id) return false;
+    if (message.type === 'warning') playing.warning = message.message;
+    if (message.type === 'voice.done' || message.type === 'error') {
+      const error = message.type === 'error' ? message.message : playing.warning;
+      if (commands[selected] === playing.row && !dirty()) {
+        note(message.cancelled ? 'Запуск отменён.' : error || 'Команда выполнена.', Boolean(error));
+      }
+      playing = null;
+    }
+    return true;
+  }, connect(bridge) {
     api = bridge;
     if (!api?.get_commands) note('Редактор команд недоступен.', true);
   }, open, guardNavigation(proceed) {

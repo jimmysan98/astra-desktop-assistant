@@ -11,6 +11,7 @@ import re
 from tempfile import NamedTemporaryFile
 import threading
 
+from .action_targets import LAUNCH_REPLIES
 from .config import USER_CONFIG_FILE, RESOURCES_DIR
 from .contracts import PcmChunk
 from .providers._settings import allow_cloud
@@ -19,7 +20,8 @@ from .providers.tts import is_system_phrase
 
 LOCAL = ("auto", "aidar", "baya", "kseniya", "xenia", "eugene")
 PROMPTS = {"Готово.": "done", "Слушаю.": "ready", "Привет!": "hi", "Это Астра.": "astra",
-           "Привет, я Астра.": "preview"}
+           "Привет, я Астра.": "preview",
+           **{text: "launch-" + action for action, text in LAUNCH_REPLIES.items()}}
 SERVICES = {"fish": "ASTRA_FISH_KEY", "elevenlabs": "ASTRA_ELEVENLABS_KEY"}
 
 

@@ -198,6 +198,19 @@ class PortableCore:
                 del self._mouth[:size]
             return epoch == self._epoch
 
+    def drain_playback(self, epoch):
+        """Wait for PortAudio to finish the requested launch confirmation."""
+        with self._io:
+            if epoch != self._epoch:
+                return False
+            if self._out is not None:
+                stream, self._out = self._out, None
+                try:
+                    stream.stop()
+                finally:
+                    stream.close()
+            return epoch == self._epoch
+
     def _capture(self, model, startup):
         live = None
         try:

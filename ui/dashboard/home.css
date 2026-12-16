@@ -408,6 +408,16 @@
 .command-editor-header .command-remove:hover { color: var(--accent-rose); background: var(--accent-rose-dim); }
 .command-canvas { display: grid; gap: 17px; padding: 20px; }
 .command-node { display: grid; gap: 8px; min-width: 0; }
+.command-reply-head { display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-wrap: wrap; }
+.command-reply-head .command-enabled { font-weight: 620; }
+#command-voice { min-width: 0; max-width: 100%; font-size: 12px; }
+#command-voice-name { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+#command-reply:disabled { opacity: .55; }
+.command-canvas:has(#command-before:not([hidden])) { gap: 12px; padding-block: 14px; }
+@container command-editor (min-width: 555px) {
+  .command-canvas:has(#command-before:not([hidden])) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: end; }
+  .command-canvas:has(#command-before:not([hidden])) .command-node:nth-child(-n+2) { grid-column: 1 / -1; }
+}
 .command-node > label { color: var(--text-secondary); font-size: 13px; font-weight: 620; }
 .command-node .clay-input, .command-node .clay-select {
   width: 100%; min-width: 0; background: var(--bg-obsidian); font-size: 14px;
@@ -489,6 +499,7 @@
   .commands-sidebar .command-item { padding-block: 6px; }
   .command-editor-header, .command-foot { padding: 6px 13px; min-height: 43px; }
   .command-canvas { padding: 10px 13px; gap: 8px; }
+  .command-canvas:has(#command-before:not([hidden])) { padding-block: 8px; gap: 7px; }
   .command-node { gap: 4px; }
   .command-node :is(.clay-input,.clay-select) { min-height: 33px; padding-block: 5px; }
   .command-argument textarea { min-height: 52px; }

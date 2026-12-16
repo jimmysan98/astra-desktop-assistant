@@ -318,6 +318,13 @@
                     </div>
                     <p id="command-target-error" class="command-validation" hidden></p>
                   </div>
+                  <div class="command-node" id="command-before" hidden>
+                    <div class="command-reply-head">
+                      <label class="command-enabled"><input id="command-announce" type="checkbox" role="switch" checked>Ответ перед запуском</label>
+                      <button type="button" class="studio-link" id="command-voice" data-tab-target="voice" title="Выбрать голос в разделе «Голоса»"><span data-icon="wave"></span><span id="command-voice-name">Голос ассистента</span></button>
+                    </div>
+                    <input id="command-reply" type="text" class="clay-input" maxlength="180" autocomplete="off" aria-label="Что сказать перед запуском" title="Оставьте поле пустым для стандартной реплики">
+                  </div>
                 </div>
                 <footer class="command-foot">
                   <div class="command-feedback-line">
