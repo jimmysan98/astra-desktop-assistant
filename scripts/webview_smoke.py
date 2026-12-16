@@ -14,6 +14,7 @@ os.environ.update(ASTRA_OFFLINE="1", ASTRA_ALLOW_CLOUD="0", ASTRA_PRELOAD_VOICE=
 import webview
 from astra_assistant.app import bridge, config as settings
 from astra_assistant.app.runtime import Runtime
+from astra_assistant.app.ui_server import AstraUIServer, UI_PREFIX
 from astra_assistant.app.voice_access import VoiceAccess
 from astra_assistant.app.window_manager import WindowManager
 
@@ -113,13 +114,40 @@ def main(folder):
                 wait_for(avatar, f"avatar.isReady() && avatar.getViewer().model === '{model}'", model)
                 assert rt.services.avatar_model == model
                 print("Overlay and preview switched", model, flush=True)
+            # Enter from the actual dashboard, including the native bridge after
+            # each page change. Never execute any of the template actions.
+            assert dash.evaluate_js("location.pathname") == f"/{UI_PREFIX}dashboard/dashboard.html"
+            for preset, count in (("scenario_morning", 3), ("flow_guard", 5), ("flow_work_mode", 4)):
+                wait_for(dash, "document.querySelectorAll('#workshop-templates a').length === 3", "templates")
+                dash.evaluate_js(f"""document.querySelector('[data-tab=workshop]').click();
+                    document.querySelector('[data-preset={preset}]').click(); true""")
+                wait_for(dash, "!!window.flowEditor && !!window.pywebview?.api?.execute_flow", preset)
+                info = dash.evaluate_js("""(() => {
+                    const nodes = [...document.querySelectorAll('.flow-node')];
+                    const area = document.getElementById('canvas-viewport').getBoundingClientRect();
+                    return [
+                      nodes.length, document.getElementById('flow-canvas-empty').hidden,
+                      document.querySelectorAll('#flow-node-library .palette-item').length >= 14,
+                      [...document.querySelectorAll('[data-flow-icon]')].every(el => el.querySelector('svg')),
+                      nodes.every(el => {
+                        const box = el.getBoundingClientRect();
+                        return box.left >= area.left && box.top >= area.top && box.right <= area.right
+                          && box.bottom <= area.bottom && el.querySelector('.node-summary');
+                      }),
+                      !document.getElementById('btn-execute-flow').disabled,
+                    ];
+                })()""")
+                print("WebView2 workshop", preset, info, flush=True)
+                assert info == [count, True, True, True, True, True]
+                dash.evaluate_js("document.querySelector('.flow-back').click(); true")
             result.append(True)
         finally:
             avatar.destroy()
             dash.destroy()
 
     try:
-        webview.start(verify, http_server=True, private_mode=True, storage_path=str(folder / "browser"))
+        webview.start(verify, http_server=True, server=AstraUIServer, private_mode=True,
+                      storage_path=str(folder / "browser"))
     finally:
         rt.close()
     assert result == [True]

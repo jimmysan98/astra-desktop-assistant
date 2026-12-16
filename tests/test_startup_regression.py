@@ -21,6 +21,39 @@ from astra_assistant import run_astra
 main_mod = importlib.import_module("astra_assistant.app.main")
 
 
+@pytest.mark.parametrize("name,mime", [
+    ("flow_editor.js", "text/javascript"), ("flow_graph.mjs", "text/javascript"),
+    ("flow_editor.css", "text/css"), ("flow_editor.html", "text/html"),
+])
+def test_ui_serves_current_editor_without_reusing_old_standalone_cache(tmp_path, name, mime):
+    from wsgiref.util import setup_testing_defaults
+    from astra_assistant.app.ui_server import UI_PREFIX, ui_application
+
+    dashboard = tmp_path / "dashboard"
+    dashboard.mkdir()
+    asset = dashboard / name
+    ui = ui_application(tmp_path)
+
+    def get(path):
+        env = {"PATH_INFO": path}
+        setup_testing_defaults(env)
+        response = {}
+        stream = ui(env, lambda status, headers, *_: response.update(status=status, **dict(headers)))
+        try:
+            return response, b"".join(stream)
+        finally:
+            if hasattr(stream, "close"):
+                stream.close()
+
+    for content in (b"first build", b"next build!"):
+        asset.write_bytes(content)
+        headers, body = get(f"/{UI_PREFIX}dashboard/{name}")
+        assert headers["status"].startswith("200") and body == content
+        assert headers["Content-Type"].startswith(mime)
+        assert headers["Cache-Control"] == "no-store"
+    assert get("/dashboard/" + name)[0]["status"].startswith("404")
+
+
 def _make_fake_venv(root: Path) -> tuple[Path, Path, Path]:
     venv_dir = root / ".venv"
     if os.name == "nt":

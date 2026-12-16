@@ -253,9 +253,11 @@ def main() -> int:
     logger.info("Starting pywebview event loop...")
     try:
         # Use Edge Chromium (WebView2) backend on Windows
+        from astra_assistant.app.ui_server import AstraUIServer
         webview.start(
             debug=args.debug,
             http_server=True,
+            server=AstraUIServer,
             private_mode=False,
             storage_path=str(log_dir / "webview"),
         )
