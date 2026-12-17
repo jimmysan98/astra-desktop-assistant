@@ -1,7 +1,7 @@
 // Kujira (上善无形, ZipZipPipe, original layers by LivLiv), CC BY-NC-SA 4.0.
 // The two panels of the costume atlas contain the skirt only. All moving
 // pieces are drawn around their joints, with the contact line held fixed.
-import { SEAT_RATIO, LYING_RATIO } from './avatar_motion.mjs';
+import { LYING_RATIO } from './avatar_motion.mjs';
 import { shape, ramp, oval, drawHand } from './illustration.mjs';
 
 const ink = '#1c2048', skin = '#855a76';
@@ -11,14 +11,6 @@ const bodice = new Path2D('M402 384 H633 V555 L817 559 L823 765 L896 873 Q891 95
 export const crown = new Path2D('M5 0 H1023 V526 L748 521 L670 693 L344 689 L271 517 H5Z');
 const nearLock = new Path2D('M0 500 L267 500 Q271 724 176 922 L139 1247 L1 1290Z');
 const farLock = new Path2D('M742 492 L1024 492 V1299 L906 1285 Q821 1068 826 819 Z');
-const chest = new Path2D('M430 439 H622 L612 589 L769 615 L765 817 Q799 933 688 982 L679 1100 H378 L361 981 Q310 881 326 768 L320 607 L422 585Z');
-const puff = new Path2D('M332 585 Q371 600 390 663 L350 800 L350 937 L332 991 L213 986 L200 954 L133 892 L170 817 L215 767 L198 581Z');
-const frontLocks = new Path2D('M285 393 H758 L720 548 L774 824 H276 L340 555Z');
-const outerLocks = new Path2D('M0 494 L241 510 L224 748 L150 1020 L113 1260 H0Z M1024 460 L839 514 L838 679 L871 955 L924 1260 H1024Z');
-const forearm = new Path2D('M222 922 Q272 883 342 928 L342 969 L309 1117 L270 1216 L207 1365 L196 1472 L0 1472 L0 1352 L106 1221 L178 1087 L206 1032Z');
-// Trace the underside of the lace over the knees in the atlas, drawing the
-// legs between the front hem and the violet fabric on the far side.
-const insideSkirt = new Path2D('M490 1340 L490 573 L551 536 L553 491 L591 479 L590 434 L636 391 L633 361 L652 347 L661 313 L684 299 L698 280 L719 270 L754 269 L790 283 L819 301 L843 338 L852 372 L875 409 L882 451 L930 477 L967 550 L1100 680 L1100 1340Z');
 
 function transformed(ctx,x,y,rotation,draw) {
   ctx.save();
@@ -46,21 +38,6 @@ function fluke(ctx,x,y,angle,scale=1) {
   });
 }
 
-function seatedTail(ctx,t) {
-  // Root under the back bow. The fluke lags the tip of the peduncle.
-  const s = Math.sin(t*1.54);
-  const x = -110 + 6*s, y = 411 + 3*Math.cos(t*1.54);
-  ctx.beginPath(); ctx.moveTo(-60,243);
-  ctx.bezierCurveTo(-190,275,-216,371,x-6,y+3);
-  ctx.quadraticCurveTo(x+4,y+7,x+7,y-3);
-  ctx.bezierCurveTo(-159,371,-146,321,-55,319);
-  ctx.closePath();
-  ctx.fillStyle = ramp(ctx,-181,-74,['#3b458a','#303773','#1f234b','#333967']);
-  ctx.strokeStyle=ink; ctx.lineWidth=1.6; ctx.fill(); ctx.stroke();
-  shape(ctx,'M-91 254 Q-171 290 -175 345 C-183 306 -142 270 -91 254Z','#e2e8ffad',null);
-  shape(ctx,'M-143 390 C-193 335 -123 274 -77 257 Q-147 318 -143 390Z','#7f87d426',null);
-  fluke(ctx,x,y,2.55+.09*Math.sin(t*1.54-.63),.99);
-}
 
 function raisedTail(ctx,t) {
   transformed(ctx,334,166,-.21+.085*Math.sin(1.58*t),() => {
@@ -71,54 +48,6 @@ function raisedTail(ctx,t) {
   });
 }
 
-function slipper(ctx,x,y,angle,far) {
-  transformed(ctx,x,y,angle,() => {
-    shape(ctx,'M-14 -6 Q-12 -14 -10 -15 L9 -13 Q13 -7 13 -1 C19 9 31 21 28 32 C24 42 3 39 -4 29 L-13 17 L-12 29 L-18 28 Q-21 8 -14 -6Z',
-      ramp(ctx,-18,28,far ? ['#1e1c3e','#303464','#262950','#101333'] : ['#111635','#404679','#252b60','#444781']),ink,1.6);
-    shape(ctx,'M-10 -14 L7 -16 Q10 -4 18 13 Q9 19 1 15 Q-7 5 -10 -14Z',
-      ramp(ctx,-8,15,far ? ['#c8c3dd','#e1daed'] : ['#d8d1eb','#fffafa','#faf9ff']),'#494266',1);
-    shape(ctx,'M-15 -10 Q-3 -16 12 -13 L14 -8 Q3 -11 -14 -5Z','#24264f',ink,1.1);
-    shape(ctx,'M-15 -11 l5 -1 1 6 -5 1Z','#ecc18c','#644364',.9);
-    shape(ctx,'M-6 24 Q10 41 28 30 Q24 42 4 36Z','#131731',null);
-    shape(ctx,'M4 23 Q12 29 22 25 Q13 32 4 23Z','#e1e4ffaf',null);
-    shape(ctx,'M-16 6 L-15 18 M20 18 L23 21',null,'#7075ad',1.2);
-    oval(ctx,20,24,2.3,.95,'#f2edff');
-  });
-}
-
-function lowerLeg(ctx, kneeX, kneeY, length, angle, far, toe) {
-  // Shin and shoe have separate axes. Length remains constant during kicks.
-  transformed(ctx,kneeX,kneeY,angle,() => {
-    ctx.save(); ctx.scale(.98,length/190);
-    shape(ctx,'M-21 2 C-19 -23 15 -19 19 0 C23 50 8 131 10 191 L-10 191 C-11 146 -24 99 -23 46Z',
-      ramp(ctx,-23,19,far ? ['#aaa3c8','#d2cbe3','#e1ddec','#bcb5d5'] : ['#c9c4e0','#fffafd','#f6f3ff','#e3def2']), '#554969',1.45);
-    shape(ctx,'M-21 0 Q-21 33 -20 48 C-14 35 9 42 19 24 Q19 -16 5 -13 Q-15 -17 -21 0Z','#6b609736',null);
-    shape(ctx,'M-16 46 Q-13 110 -8 142 Q-8 83 -16 46Z','#fffeff59',null);
-    ctx.restore();
-    slipper(ctx,0,length,toe,far);
-  });
-}
-
-function seatDress(ctx,atlas,t) {
-  const x=-130, y=191, sx=.307, sy=.278;
-  // Close the waist under the sash when the near arm leaves the lap.
-  shape(ctx,'M-38 201 Q-9 207 18 200 L21 228 L-45 236Z',
-    ramp(ctx,-44,18,['#101329','#343963','#202449']),'#171b37',1);
-  ctx.drawImage(atlas,10,48,963,635,x+10*sx,y+48*sy,963*sx,635*sy);
-  ctx.save();
-  ctx.translate(x,y); ctx.scale(sx,sy);
-  ctx.clip(insideSkirt);
-  ctx.scale(1/sx,1/sy); ctx.translate(-x,-y);
-  // The seated skirt has the same knee sockets in both formats. A small
-  // phase lag lets the shoes sway together without crossing at the ankles.
-  const swing = .042 + .022*Math.sin(t*.83);
-  const phase = t*2.05+.19*Math.sin(.93*t);
-  const far = swing*Math.sin(phase);
-  const near = swing*Math.sin(phase+.52);
-  lowerLeg(ctx,110,281,182,-.155+far,true,-.034+far*.4);
-  lowerLeg(ctx,78,285,185,-.201+near,false,.044+near*.42);
-  ctx.restore();
-}
 
 function raisedShoe(ctx,far) {
   // In profile the sole and block heel face up. The ankle stays inside
@@ -183,28 +112,6 @@ function sleeve(ctx,elbow,wrist,width=1) {
   });
 }
 
-function lapHand(ctx,x,y,rotation,far) {
-  transformed(ctx,x,y,rotation,() => {
-    ctx.scale(.84,.85);
-    shape(ctx,'M-4 -6 Q5 -8 12 -7 C22 -6 29 3 35 11 Q36 16 31 13 Q32 17 28 16 Q29 20 24 18 Q21 20 19 17 L10 11 Q8 15 1 13 L-5 9Z',
-      ramp(ctx,-7,32,far?['#d19494','#f5cbc0','#fbded1']:['#e9bba8','#fff0db','#ffdfd1','#fac9b9']),skin,1.05);
-    shape(ctx,'M31 13 Q27 6 20 3 M28 16 Q24 9 17 6 M24 18 Q20 12 14 9 M11 11 L6 8',null,'#ac6a74',.85);
-    shape(ctx,'M0 -5 Q11 -9 22 -2 Q15 -4 8 -2Z','#fff5e5',null);
-  });
-}
-
-function lapSleeve(viewer,elbow,wrist,far) {
-  // Align the embroidered cuff from p01 with the wrist instead of drawing
-  // two round joints on top of the puff sleeve. The far arm is foreshortened.
-  const dx=wrist[0]-elbow[0], dy=wrist[1]-elbow[1], ctx=viewer.ctx;
-  transformed(ctx,...elbow,Math.atan2(-dx,dy),() => {
-    ctx.scale(far ? .152 : .18,Math.hypot(dx,dy)/552);
-    ctx.rotate(-.354);
-    ctx.translate(-285,-949);
-    ctx.clip(forearm);
-    viewer.part('body');
-  });
-}
 
 function cheekHand(ctx,x,y,side) {
   transformed(ctx,x,y,side*.09,() => {
@@ -224,144 +131,6 @@ function greeting(t,cues) {
   return {lift, sweep:Math.sin(24*u)*lift};
 }
 
-function whalePlush(ctx,t,hug,bob) {
-  const lift = 64 * hug;
-  transformed(ctx,21,238-lift+bob,-.14+.036*Math.sin(2*t),() => {
-    // The toy travels up from the lap between the two arms.
-    ctx.scale(.73+.27*hug,.73+.24*hug);
-    ctx.globalAlpha *= Math.min(1,hug*1.8);
-    const plush=ramp(ctx,-60,58,['#2a326a','#465392','#6680cf','#4956a3']);
-    shape(ctx,'M-30 17 Q-59 15 -67 -8 Q-86 -9 -84 -28 Q-71 -31 -63 -21 Q-55 -34 -45 -33 Q-39 -17 -56 -9 Q-46 2 -29 -1Z',
-      plush,ink,1.7);
-    shape(ctx,'M-43 11 C-35 -17 -16 -43 17 -42 C52 -41 69 -4 55 17 C42 41 6 41 -23 29 Q-53 21 -57 -4 Q-52 7 -43 11Z',
-      plush,ink,1.8);
-    shape(ctx,'M-34 8 Q-10 -32 8 -36 Q22 -42 40 -30 C5 -40 1 -10 -34 8Z','#adc0fa45',null);
-    shape(ctx,'M-26 19 C-8 4 32 13 55 -2 C67 20 37 39 12 36 Q-15 35 -26 19Z',
-      ramp(ctx,-25,52,['#a0a4ce','#e3e1fa','#fffbff','#c8c9ea']),'#393665',1.1);
-    shape(ctx,'M21 12 Q36 21 46 8',null,'#4b4275',1.65);
-    oval(ctx,13,-5,4.2,5.7,'#13183b');
-    oval(ctx,14,-7,1.6,2,'white');
-    oval(ctx,8,4,5.3,2,'#ff9bab9e');
-    oval(ctx,31,-32,5,1.8,'#becbff94',.34);
-    oval(ctx,40,-27,2.5,1.4,'#bbc9ff91',.53);
-    shape(ctx,'M-16 5 Q-31 3 -38 19 Q-23 30 -6 12',
-      ramp(ctx,-38,-9,['#303f7d','#5268ac','#586bb2']),'#252858',1.35);
-    ctx.setLineDash([2,2]);
-    shape(ctx,'M-24 22 Q-4 38 32 31 M-34 19 Q-30 9 -20 8',null,'#8883ae',.8);
-  });
-  transformed(ctx,77,101-5*Math.sin(t*2),.16,() => {
-    ctx.scale(hug,hug);
-    shape(ctx,'M0 11 C-24 -4 -8 -18 0 -7 C9 -18 23 -4 0 11Z','#ef758e','#fff1ea',2);
-  });
-}
-
-function seatArms(viewer,bob,lift,sweep,hug,t) {
-  const ctx=viewer.ctx;
-  const near=[-21-39*hug-38*lift,195+bob-5*hug], far=[44,181+bob];
-  // Overlapping palms lie along the slope of the apron, with both thumbs
-  // toward the viewer. During a greeting the hand pivots about the elbow.
-  const farWrist=[44+22*hug,232-31*hug];
-  lapSleeve(viewer,far,farWrist,true);
-  if(hug>.001) whalePlush(ctx,t,hug,bob);
-  lapHand(ctx,farWrist[0]+2,farWrist[1]-1,.15-1.61*hug,true);
-  const dx=54+31*hug, dy=43-40*hug;
-  const turn=lift*(-2.74+.12*sweep);
-  const wrist=[near[0]+dx*Math.cos(turn)-dy*Math.sin(turn),near[1]+dx*Math.sin(turn)+dy*Math.cos(turn)];
-  // Pivot the near sleeve at the shoulder, with its cuff meeting the
-  // elbow throughout the wave and the whale hug.
-  const shoulder=[-31,126+bob];
-  const angle=Math.atan2(shoulder[0]-near[0],near[1]-shoulder[1]);
-  transformed(ctx,...shoulder,angle,() => {
-    ctx.scale(.217,Math.hypot(near[0]-shoulder[0],near[1]-shoulder[1])/317);
-    ctx.translate(-277,-639);
-    ctx.clip(puff);
-    viewer.part('body');
-  });
-  oval(ctx,near[0],near[1],10,9,'#222443');
-  lapSleeve(viewer,near,wrist,false);
-  if(lift>.02) {
-    transformed(ctx,...wrist,-.86+turn+.25*sweep,() => {
-      ctx.scale(.74,.84);
-      drawHand(ctx,0,0,-1,0);
-    });
-  } else lapHand(ctx,...wrist,.065-.625*hug,false);
-}
-
-function seatShadow(ctx,x,y,rx,ry,alpha) {
-  ctx.save();
-  ctx.translate(x,y); ctx.scale(rx,ry);
-  const g=ctx.createRadialGradient(0,0,0,0,0,1);
-  g.addColorStop(0,'rgba(12,15,46,'+alpha+')');
-  g.addColorStop(1,'rgba(12,15,46,0)');
-  ctx.fillStyle=g; ctx.fillRect(-1,-1,2,2);
-  ctx.restore();
-}
-
-// Long curls fall behind each shoulder. The original shoulders mask a strip
-// in the LivLiv hair texture that becomes visible in three-quarter view.
-function seatedLocks(viewer,t) {
-  const ctx=viewer.ctx;
-  for(const side of [-1,1]) {
-    ctx.save();
-    ctx.scale(side,1);
-    ctx.rotate(.028*Math.sin(1.55*t+side));
-    const hair=ctx.createLinearGradient(0,2,0,128);
-    hair.addColorStop(0,'#263362');hair.addColorStop(.58,'#37549a');hair.addColorStop(1,'#84b2df');
-    shape(ctx,'M-5 -21 Q32 -42 48 -16 C53 1 72 6 73 24 C76 47 99 52 91 82 Q90 93 84 100 Q88 90 79 83 C78 102 83 119 91 120 C81 129 67 117 69 110 Q66 119 74 134 Q59 131 58 115 Q52 127 40 120 Q47 117 45 108 L14 100Z',
-      hair,'#253264',1.15);
-    shape(ctx,'M39 -7 C43 23 82 28 81 58 C75 43 54 43 39 -7 M47 57 Q66 61 65 89 Q64 107 73 114 C56 108 68 81 47 57Z',
-      '#8ea9df73',null);
-    shape(ctx,'M34 1 C38 19 63 26 63 53 C63 80 84 88 76 111 M56 14 C82 32 75 45 87 57 Q90 60 93 69',
-      null,'#18255183',1.35);
-    shape(ctx,'M44 8 Q57 23 60 30 M63 68 Q66 80 74 85 Q79 89 76 106 M54 98 Q52 114 62 121',
-      null,'#a5cdf080',1.45);
-    ctx.restore();
-  }
-}
-
-function seat(viewer,t,breath,bounce,cues) {
-  const ctx=viewer.ctx;
-  const {lift,sweep}=greeting(t,cues);
-  const blend=Math.min(1,(4-viewer.hug)/.5,viewer.hug/.6);
-  const hug=blend*blend*(3-2*blend)*(1-lift);
-  const bob=breath*1.15-bounce*2.8;
-  const tilt=.142+.012*breath+.012*viewer.gazeX-.024*lift;
-  const chinX=1+breath*1.7+2*hug-3*lift, chinY=105+bob+4*hug;
-  seatShadow(ctx,-21,366,142,12,.48);
-  seatedTail(ctx,t);
-  // The head turns back toward the viewer. The hair hangs behind the
-  // shoulder while the far sleeve is foreshortened by the turn of the ribs.
-  transformed(ctx,chinX,chinY,.064+.013*breath,() => {
-    ctx.save();
-    ctx.scale(.222,.194); ctx.translate(-516,-544);
-    ctx.clip(outerLocks);
-    viewer.part('back_hair');
-    ctx.restore();
-    seatedLocks(viewer,t);
-    ctx.scale(.222,.194); ctx.translate(-516,-544);
-    ctx.save(); ctx.clip(outerLocks); viewer.part('side_hair',2*breath); ctx.restore();
-    viewer.headScale(); ctx.clip(crown); viewer.part('back_hair');
-  });
-  transformed(ctx,36,122+bob,-.085,() => {
-    ctx.scale(-.174,.205); ctx.translate(-277,-639);
-    ctx.clip(puff); viewer.part('body');
-  });
-  transformed(ctx,-6,218,tilt,() => {
-    ctx.scale(.194,.214-bob/1100);ctx.translate(-529,-1090);
-    ctx.clip(chest);
-    viewer.part('body');
-    viewer.part('neck_shadow');
-  });
-  transformed(ctx,chinX,chinY,-.075+.017*breath+.028*viewer.gazeX+.16*hug-.05*lift,() => {
-    ctx.scale(.219,.199);ctx.translate(-516,-544);
-    ctx.save(); viewer.headScale(); viewer.head(t,breath,.35); ctx.restore();
-    ctx.clip(frontLocks);
-    viewer.part('side_hair',3*breath,1.8*breath);
-  });
-  seatDress(ctx,viewer.restArt,t);
-  seatShadow(ctx,45,247,46,8,.29*(1-hug));
-  seatArms(viewer,bob,lift,sweep,hug,t);
-}
 
 function lyingArms(viewer,t,cues,chinY) {
   const ctx=viewer.ctx;
@@ -480,19 +249,17 @@ function lying(viewer,t,breath,bounce,cues) {
 }
 
 export function renderKujiraRest(viewer,t,cues) {
-  const {ctx,logicalWidth:w,logicalHeight:h,pose}=viewer;
-  const prone=pose==='lying';
-  const line=prone?LYING_RATIO:SEAT_RATIO;
-  const edge=prone?214:365;
+  const {ctx,logicalWidth:w,logicalHeight:h}=viewer;
+  const line=LYING_RATIO, edge=214;
   // Keep elbows and seat on the same ledge. Extra headroom is taken
   // above the pivot, never by lowering the supporting points.
-  const above=edge+(viewer.mini ? (prone?43:33) : 0);
-  const scale=Math.min(w/(prone?496:392), h*(line-.036)/above, h*(.968-line)/(prone?68:157));
-  const originX=w*.5-(prone?232:0)*scale, originY=h*line-edge*scale;
+  const above=edge+(viewer.mini ? 43 : 0);
+  const scale=Math.min(w/496, h*(line-.036)/above, h*(.968-line)/68);
+  const originX=w*.5-232*scale, originY=h*line-edge*scale;
   ctx.save();
   ctx.translate(originX,originY);
   ctx.scale(scale,scale);
   const bounce=Math.sin(Math.PI*viewer.bounce/.58);
-  (prone ? lying : seat)(viewer,t,Math.sin(1.71*t),bounce,cues);
+  lying(viewer,t,Math.sin(1.71*t),bounce,cues);
   ctx.restore();
 }

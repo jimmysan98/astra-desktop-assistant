@@ -4,6 +4,7 @@ import { Portrait25DViewer } from './portrait25d_viewer.mjs';
 import { apronArt, drawFluke, drawMiniLocks, drawStocking, skirtArt } from './kujira_costume.mjs';
 import { drawHand } from './illustration.mjs';
 import { crown, hairClip, loadRestArt, renderKujiraRest } from './kujira_rest.mjs';
+import { drawSeat, loadSeat } from './kujira_seat.mjs';
 import { footPath, TAU, validPose, WALK_HZ } from './locomotion.mjs';
 import { SEAT_RATIO, LYING_RATIO } from './avatar_motion.mjs';
 
@@ -38,13 +39,14 @@ export class LivLivViewer extends Portrait25DViewer {
         if (path && /^textures\/[a-zA-Z0-9_-]+\.webp$/.test(path)) textures.add(path);
       }
     }
-    const [atlas, decoded] = await Promise.all([loadRestArt(), Promise.all([...textures].map(async path => {
+    const [atlas, seatArt, decoded] = await Promise.all([loadRestArt(), loadSeat(), Promise.all([...textures].map(async path => {
       const texture = new Image();
       texture.src = new URL(path, root).href;
       await texture.decode();
       return [path, texture];
     }))]);
     this.restArt = atlas;
+    this.seatArt = seatArt;
     this.textures = new Map(decoded);
     this.skirt = skirtArt();
     this.apron = apronArt();
@@ -236,7 +238,8 @@ export class LivLivViewer extends Portrait25DViewer {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.lineJoin = ctx.lineCap = 'round';
-    if (this.pose === 'sitting' || this.pose === 'lying') return renderKujiraRest(this,t,cues);
+    if (this.pose === 'sitting') return drawSeat(this,t,cues);
+    if (this.pose === 'lying') return renderKujiraRest(this,t,cues);
     const mini = this.mini;
     const height = mini ? 824 : 1000, waist = mini ? 455 : 390;
     const scale = Math.min(h * .935 / height, w / (mini ? 748 : 665));
@@ -277,7 +280,7 @@ export class LivLivViewer extends Portrait25DViewer {
 
   dispose() {
     this.textures?.clear();
-    this.restArt = this.skirt = this.apron = this.iris = this.irisCtx = null;
+    this.seatedBody = this.seatArt = this.restArt = this.skirt = this.apron = this.iris = this.irisCtx = null;
     super.dispose();
   }
 }

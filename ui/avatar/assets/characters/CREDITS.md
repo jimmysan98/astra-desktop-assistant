@@ -36,6 +36,12 @@ These two folders are under CC BY-NC-SA 4.0 (https://creativecommons.org/license
 
 Credit: "Kujira: 上善无形, ZipZipPipe (CC BY-NC-SA 4.0); model by LivLiv". This is an unofficial community character, not connected with DeepSeek.
 
+The Astra seated illustrations (kujira-seat.png, kujira-hug.png and
+kujira-wave.png) are adaptations made with OpenAI image generation using
+the supplied references. Character by 上善无形, maid design by ZipZipPipe,
+original layered model by LivLiv. These adaptations retain CC BY-NC-SA 4.0
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
 ## Pen (p03)
 
 Based on the fan character known as 咕咕嘎嘎 (Gugu Gaga penguin), made by 贱兔死顺盖 from the Administrator in Arknights: Endfield (Hypergryph), and on a photo of a figure marked "GUGA", maker unknown.
