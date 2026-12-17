@@ -6,6 +6,7 @@
 
 import * as THREE from 'three';
 import { applyPose, framePose, measurePose } from './avatar_pose.mjs';
+import { whiteSeat } from './white_seat.mjs';
 import { renderScale } from './avatar_motion.mjs';
 import { poseForModel, WalkRig } from './locomotion.mjs';
 import { validateVrmBuffer } from './avatar_validator.mjs';
@@ -18,7 +19,7 @@ export class VRMViewer {
   constructor(canvasElement, options = {}) {
     this.canvas = canvasElement;
     this.options = Object.assign({
-      maxPixelRatio: 1.6,
+      maxPixelRatio: 2,
       modelUrl: './assets/models/White_Haired_Girl.vrm',
     }, options);
 
@@ -34,6 +35,8 @@ export class VRMViewer {
     this.outlines = new Set();
     this.isLoaded = false;
     this.listeners = new Map();
+    this.headPoint = new THREE.Vector3();
+    this.nod = 0;
 
     this._initScene();
     this._initRenderer();
@@ -47,6 +50,8 @@ export class VRMViewer {
   }
 
   dispose() {
+    this.seat?.dispose();
+    this.seat = null;
     window.removeEventListener('resize', this.onResize);
     this.listeners.clear();
     if (this.vrm?.scene) {
@@ -79,8 +84,7 @@ export class VRMViewer {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       alpha: true,
-      // resize() already supersamples the final transparent surface.
-      antialias: false,
+      antialias: true,
       powerPreference: 'low-power',
       preserveDrawingBuffer: false,
     });
@@ -140,6 +144,7 @@ export class VRMViewer {
       throw new Error('В загруженном VRM отсутствует гуманоидный скелет.');
     }
     if (this.vrm) {
+      this.seat?.dispose();
       this.scene.remove(this.vrm.scene);
       VRMUtils.deepDispose?.(this.vrm.scene);
     }
@@ -149,6 +154,7 @@ export class VRMViewer {
     VRMUtils.removeUnnecessaryVertices(gltf.scene);
     if (VRMUtils.combineSkeletons) VRMUtils.combineSkeletons(gltf.scene);
     else VRMUtils.removeUnnecessaryJoints?.(gltf.scene);
+    this.seat = this.options.builtInWhite ? whiteSeat(vrm) : null;
     this.outlines.clear();
     vrm.scene.traverse((obj) => {
       if (!obj.isMesh) return;
@@ -216,7 +222,8 @@ export class VRMViewer {
     if (!this.vrm) return;
     const sitting = next === 'sitting';
     this.walkRig?.reset();
-    applyPose(this.vrm, sitting);
+    this.seat?.set(sitting);
+    applyPose(this.vrm, sitting, Boolean(this.seat));
     if (!this.frames.has(next)) {
       const frame = this.frames.get(sitting ? 'sitting' : 'standing') || measurePose(this.vrm, sitting);
       this.frames.set(next, frame);
@@ -248,17 +255,47 @@ export class VRMViewer {
     if (this.renderer) {
       // Keep the original 1.25 cap on large 3D surfaces. Small desktop
       // figures have room for extra samples within the same GPU budget.
-      const cap = Math.min(this.options.maxPixelRatio, width * height <= 200000 ? 1.6 : 1.25);
+      const cap = Math.min(this.options.maxPixelRatio, width * height <= 200000 ? 2 : 1.25);
       const pixelRatio = renderScale(width, height, cap);
       if (pixelRatio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(pixelRatio);
       this.renderer.setSize(width, height, false);
     }
   }
 
+  hitHead(x, y) {
+    const b = this.headBounds;
+    if (!b) return undefined;
+    return ((x-b.x)/b.rx)**2 + ((y-b.y)/b.ry)**2 <= 1;
+  }
+
+  poke(interaction) {
+    this.nod = .78;
+    this.pet = interaction === 'pet';
+  }
+
   render(deltaTime, cues) {
     if (this.vrm) {
       this.walkRig?.update(deltaTime, this.pose, this.direction, Number.isFinite(cues?.waveStartedAt));
-      this.vrm.update(deltaTime);
+      const head = this.vrm.humanoid.getNormalizedBoneNode('head');
+      if (this.nod > 0 && head) {
+        const {x,z} = head.rotation;
+        this.nod = Math.max(0, this.nod - deltaTime);
+        const beat = Math.sin(Math.PI*this.nod/.78);
+        head.rotation.x += beat * (this.pet ? .09 : .14);
+        head.rotation.z += beat * (this.pet ? -.18 : .06);
+        try { this.vrm.update(deltaTime); }
+        finally { head.rotation.x=x; head.rotation.z=z; }
+      } else this.vrm.update(deltaTime);
+      if (head) {
+        const p = head.getWorldPosition(this.headPoint);
+        const height = this.camera.top - this.camera.bottom;
+        const box = this.frames.get('standing')?.bounds;
+        const radius = (box ? box.max.y - box.min.y : height) * .115;
+        p.y += radius*.46;
+        p.project(this.camera);
+        this.headBounds = { x: .5 + p.x*.5, y: .5 - p.y*.5,
+          rx: radius/(this.camera.right-this.camera.left), ry: radius/height };
+      }
     }
     if (this.renderer && this.scene && this.camera) {
       this.renderer.render(this.scene, this.camera);

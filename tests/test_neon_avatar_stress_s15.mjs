@@ -935,8 +935,8 @@ test('Dashboard model preview (model_preview.mjs) · UI switches, rapid hide/sho
       svgs: box ? box.querySelectorAll('svg').length : -1,
       outfits: box ? box.querySelectorAll('.avatar-outfit').length : -1,
       mainCanvasVisibility: document.getElementById('model-preview-canvas')?.style.visibility || '',
-      kindVal: document.querySelector('#avatar-model [aria-pressed=true]')?.dataset.kind || '',
-      modelVal: document.querySelector('#avatar-model [aria-pressed=true]')?.dataset.model || '',
+      kindVal: document.querySelector('#avatar-model [aria-current=true]')?.dataset.kind || '',
+      modelVal: document.querySelector('#avatar-model [aria-current=true]')?.dataset.model || '',
       modelDisabled: document.getElementById('avatar-model')?.disabled,
       status: document.getElementById('model-preview-status')?.textContent?.trim() || '',
       feedback: document.getElementById('avatar-file-feedback')?.textContent?.trim() || '',
@@ -949,7 +949,7 @@ test('Dashboard model preview (model_preview.mjs) · UI switches, rapid hide/sho
     const selector = '#avatar-model [data-model="'+entry.model+'"]';
     await click(selector);
     await until(() => evaluate(`!document.getElementById('avatar-model').disabled &&
-      document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-pressed') === 'true'`), 'choose '+entry.model);
+      document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-current') === 'true'`), 'choose '+entry.model);
     return Date.now() - t0;
   }
 

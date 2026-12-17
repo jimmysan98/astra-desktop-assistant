@@ -821,10 +821,10 @@
 }
 .avatar-choice strong { max-width: 100%; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .avatar-choice small { color: var(--text-secondary); font-size: 11px; }
-.avatar-choice[aria-pressed=true] {
+.avatar-choice[aria-current=true] {
   background: color-mix(in srgb,var(--accent-cyan) 13%,transparent); border-color: var(--accent-cyan);
 }
-.avatar-choice[aria-pressed=true]::after {
+.avatar-choice[aria-current=true]::after {
   content: ''; position: absolute; right: 11px; bottom: 12px; width: 9px; height: 5px;
   border-left: 2px solid var(--accent-cyan); border-bottom: 2px solid var(--accent-cyan); transform: rotate(-45deg);
 }

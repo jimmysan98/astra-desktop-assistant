@@ -171,7 +171,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       }));
     }
     for (const button of models.children) {
-      button.setAttribute('aria-pressed', String(button.dataset.model === state.model && !customFile));
+      button.setAttribute('aria-current', String(button.dataset.model === state.model && !customFile));
     }
     if (formats) {
       formats.hidden = state.model !== 'kujira' || Boolean(customFile);
@@ -373,6 +373,20 @@ export async function loadModelPreview(canvas, status, cueButtons) {
 
   const previewBox = canvas.parentElement;
   if (previewBox) {
+    let lastMove, distance = 0, lastPet = -Infinity;
+    function react(pet) {
+      if (!viewer || !cues || !visible) return;
+      const now = performance.now();
+      viewer.poke?.(pet ? 'pet' : 'tap');
+      cues.receive({emotion: 'happy', gesture: pet ? 'none' : 'wave'}, now);
+      animationUntil = now + (pet ? 4050 : 2400);
+      requestFrame();
+    }
+    previewBox.addEventListener('click', event => {
+      const rect = previewBox.getBoundingClientRect();
+      const x = (event.clientX - rect.left)/rect.width, y = (event.clientY - rect.top)/rect.height;
+      if (viewer?.hitHead?.(x,y) ?? (x > .2 && x < .8 && y < .4)) react(false);
+    }, { signal });
     previewBox.addEventListener('pointermove', (event) => {
       if (!viewer?.lookAtTarget || !visible) return;
       const rect = previewBox.getBoundingClientRect();
@@ -380,13 +394,26 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       const nx = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width) * 2 - 1));
       const ny = Math.max(-1, Math.min(1, 1 - ((event.clientY - rect.top) / rect.height) * 2));
       viewer.lookAtTarget.position.set(nx * 0.85, 1.35 + ny * 0.45, 2);
-      animationUntil = performance.now() + 450;
+      const now = performance.now();
+      if (viewer.hitHead?.((nx+1)/2,(1-ny)/2)) {
+        if (lastMove && now - lastMove.time < 320 && lastMove.token === loadToken) {
+          distance += Math.min(30, Math.hypot(event.clientX-lastMove.x, event.clientY-lastMove.y));
+          if (distance > Math.min(115,Math.max(36,viewer.headBounds.rx*rect.width*2.4)) && now-lastPet > 2100) {
+            lastPet = now;
+            distance = 0;
+            react(true);
+          }
+        } else distance = 0;
+        lastMove = { x:event.clientX, y:event.clientY, time:now, token:loadToken };
+      } else lastMove = null;
+      animationUntil = Math.max(animationUntil, now + 450);
       requestFrame();
     }, { signal });
     previewBox.addEventListener('pointerleave', () => {
       if (!viewer?.lookAtTarget || !visible) return;
       viewer.lookAtTarget.position.set(0, 1.35, 2);
-      animationUntil = performance.now() + 450;
+      lastMove = null;
+      animationUntil = Math.max(animationUntil, performance.now() + 450);
       requestFrame();
     }, { signal });
   }

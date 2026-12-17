@@ -6,7 +6,7 @@ const world = (vrm, name) => node(vrm, name)?.getWorldPosition(new THREE.Vector3
 
 // A normalized VRM 0 faces local -Z, VRM 1 faces +Z. Read the normalized
 // skeleton axis before applying the scene's VRM 0 half-turn to the camera fit.
-export function applyPose(vrm, sitting) {
+export function applyPose(vrm, sitting, fitted = false) {
   const right = Math.sign(node(vrm, 'rightLowerArm')?.position.x || (vrm.meta.metaVersion === '0' ? 1 : -1));
   // Lean over the lap, with a small lateral weight shift and a compensating
   // head turn. Reset all of these bones before each pose. This also prevents
@@ -17,8 +17,8 @@ export function applyPose(vrm, sitting) {
   };
   torso('spine', -.108, -.047, .048);
   torso('chest', -.077, -.044, .03);
-  torso('neck', .095, -.035, -.035);
-  torso('head', .07, -.075, -.139);
+  torso('neck', fitted ? .146 : .095, -.035, -.035);
+  torso('head', fitted ? .215 : .07, -.075, -.139);
   for (const side of ['left', 'right']) {
     const direction = side === 'right' ? 1 : -1;
     const sideAxis = direction * right;
@@ -26,12 +26,12 @@ export function applyPose(vrm, sitting) {
     if (sitting) {
       // Thighs extend forward, shins hang almost vertically with the heels
       // tucked slightly under the knees. Keep hands in front of the torso.
-      rotate('UpperLeg', (1.53 + direction * .025) * right, direction * .035, -sideAxis * .095);
-      rotate('LowerLeg', (-1.63 + direction * .065) * right, 0, sideAxis * .088);
+      rotate('UpperLeg', (1.53 + direction * .025) * right, direction * .035, -sideAxis * .095 - (fitted ? right * .094 : 0));
+      rotate('LowerLeg', (-1.63 + direction * .065) * right, 0, fitted ? -sideAxis * .022 : sideAxis * .088);
       rotate('Foot', .07 * right, -direction * .095, 0);
       rotate('UpperArm', .145 * right, 0, -sideAxis * 1.36);
-      rotate('LowerArm', 0, direction * 1.07, -sideAxis * .43);
-      rotate('Hand', -right * 1.42, direction * .35, 0);
+      rotate('LowerArm', 0, direction * (fitted ? 1.19 - .12*direction : 1.07), -sideAxis * (fitted ? .62 + direction*.07 : .43));
+      rotate('Hand', -right * (fitted ? 1.05 : 1.42), direction * .35, 0);
     } else {
       rotate('UpperLeg', 0, 0, 0);
       rotate('LowerLeg', 0, 0, 0);

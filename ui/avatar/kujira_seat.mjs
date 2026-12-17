@@ -2,7 +2,8 @@
 import { SEAT_RATIO } from './avatar_motion.mjs';
 
 // The three registered cels share the same seat, hem, hands-at-rest and shoe coordinates.
-const edge = 1164;
+// Anchor the load-bearing pleats. The lower lace hangs over the ledge.
+const edge = 1130;
 const tail = new Path2D('M0 1060H146L142 1100L187 1175L423 1280V1536H0Z');
 const legs = new Path2D('M633 1193L851 1193L939 1536H635Z');
 const palm = new Path2D('M177 240H307L292 307L322 306L309 379L299 398L269 417L239 392L177 336Z');

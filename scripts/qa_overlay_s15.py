@@ -126,14 +126,15 @@ def check_windows(plate, avatar):
                 return
         raise AssertionError(f"Окно не приняло ожидаемое положение {box}")
 
-    entries = [("2.5d", "kujira")]
+    entries = [("2.5d", "kujira"), ("2d", "kujira")]
     if (ROOT / "ui/avatar/assets/models/White_Haired_Girl.vrm").is_file():
         entries.append(("3d", "white-haired-girl"))
     for kind, model in entries:
         place(initial)
         avatar.evaluate_js(f"avatarController.loadModel({{kind:'{kind}', model:'{model}', pose:'standing'}}); null")
         deadline = time.monotonic() + 15
-        while not avatar.evaluate_js(f"avatar.isReady() && avatar.getViewer().model === '{model}'"):
+        while not avatar.evaluate_js(f"avatar.isReady() && avatar.getViewer().model === '{model}'"
+                                     f" && avatar.getViewer().kind === '{kind}'"):
             if message := avatar.evaluate_js("avatarController._lastError || ''"):
                 raise RuntimeError(message)
             if time.monotonic() > deadline:
@@ -149,7 +150,7 @@ def check_windows(plate, avatar):
         bypass = root(point(.46, .34)) == bg
         Win32Utils.set_click_through(avatar, False)
         restored = root(point(.46, .34)) == fg
-        print(model, "edges", [f"{v:06x}" for v in rgb], "pass through", through, "solid centre",
+        print(model, kind, "edges", [f"{v:06x}" for v in rgb], "pass through", through, "solid centre",
               centre[0] == fg, "bypass", bypass, "restored", restored, flush=True)
         if not (all(through) and rgb == [0xCF9262, 0x8FBB5B] and centre[0] == fg and bypass and restored):
             failures.append(model)

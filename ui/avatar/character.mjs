@@ -48,7 +48,7 @@ export async function loadCharacter(canvas, state = {}, preview = false) {
     viewer = new Portrait25DViewer(canvas);
   } else {
     const { VRMViewer } = await import('./vrm_viewer.js');
-    viewer = new VRMViewer(canvas, preview ? { cameraPos: { x: 0, y: 1.36, z: 2.05 } } : {});
+    viewer = new VRMViewer(canvas, { builtInWhite: !customFile && state.model === WHITE.model });
   }
 
   try {

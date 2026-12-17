@@ -76,13 +76,21 @@ def capture_test_window(args, profile, window):
                 raise RuntimeError(f"Недоступная кнопка {selector}")
             entries = observe("find", *target, "--name", label, "--exact", "--role", "button")["matches"]
             if len(entries) != 1:
-                raise RuntimeError(f"Не найден элемент {label}")
+                raise RuntimeError(f"Не найден уникальный элемент {label}, совпадений {len(entries)}")
             observe("click", entries[0]["ref_id"])
             for _ in range(120):
                 if window.evaluate_js(verify):
                     print("agent-desktop click", selector, "ok", flush=True)
                     return
                 time.sleep(.05)
+            if selector.startswith("#avatar-model "):
+                print("Model selection", window.evaluate_js("""[
+                    document.getElementById('model-preview-status').textContent,
+                    document.getElementById('avatar-file-feedback').textContent,
+                    document.getElementById('avatar-format').hidden,
+                    document.querySelector('#avatar-model [aria-current=true]')?.dataset.model
+                ]"""), flush=True)
+                observe("screenshot", *target, "qa-model-" + filename)
             raise RuntimeError(f"После нажатия состояние не изменилось {selector}")
 
     if args.mini:
@@ -97,7 +105,7 @@ def capture_test_window(args, profile, window):
         filename = filename.replace("model-", "model-mini-")
     if args.white:
         click_button('#avatar-model [data-model="white-haired-girl"]', """
-            !!document.querySelector('#avatar-model [data-model="white-haired-girl"][aria-pressed=true]:enabled')
+            !!document.querySelector('#avatar-model [data-model="white-haired-girl"][aria-current=true]:enabled')
             && document.getElementById('avatar-format').hidden
             && !document.querySelector('.model-preview canvas.kujira')""")
         filename = filename.replace("model-", "model-white-")
