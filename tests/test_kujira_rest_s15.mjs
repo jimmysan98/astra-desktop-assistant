@@ -153,6 +153,40 @@ test('Kujira '+kind+' · moving feet, stable contact, head hit area and rest men
     await until(()=>evaluate(`avatar.getOverlayState().anchor==='${anchor}' && avatar.getPose()==='${anchorPose(anchor)}'`),'apply '+anchor);
   }
   assert.deepEqual(await evaluate('transitions'),['taskbar_lie','window_lie','taskbar_sit']);
+  // Compare visible ink, not just the bounding rectangle. A 48 px taskbar
+  // used to take 36% of the scene, leaving only 133 px for the whole canvas.
+  await setViewport(420,600);
+  await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:5,y:5});
+  await evaluate(`(() => {
+    const scene = document.createElement('style');
+    scene.textContent = 'body {background:linear-gradient(#11151e,#202534 92%,#35364a 92%,#1b1b28 92.3%) !important}';
+    document.head.append(scene);
+  })()`);
+  async function taskbarFigure(height, lift) {
+    const width = Math.round(height*.7);
+    const state = {pose:'sitting',anchor:'window',seat:'taskbar_sit',seat_lift:lift/height,
+      viewport:[(420-width)/840,1-height/600,width/420,height/600]};
+    await evaluate(`avatarController.applyOverlayState(${JSON.stringify(state)});true`);
+    await wait(170);
+    return evaluate(`(() => {
+      const v=avatar.getViewer(), {width:w,height:h}=v.surface;
+      const rect=v.surface.getBoundingClientRect();
+      const data=v.ctx.getImageData(0,0,w,h).data;
+      let top=h, bottom=0;
+      for(let y=0;y<h;y++) for(let x=0;x<w;x++) if(data[(y*w+x)*4+3]>30) {
+        top=Math.min(top,y); bottom=y; break;
+      }
+      return {height:(bottom-top+1)*rect.height/h, foot:rect.top+(bottom+1)*rect.height/h,
+              perch:document.getElementById('app-container').hasAttribute('data-perch')};
+    })()`);
+  }
+  const small = await taskbarFigure(133,0);
+  const large = await taskbarFigure(333,72);
+  assert.ok(Math.abs(large.height/small.height - 2.5)<.05, JSON.stringify({small,large}));
+  assert.ok(large.foot>580 && large.foot<600 && large.perch && !small.perch, JSON.stringify(large));
+  await shot(label+'-taskbar-250');
+  await evaluate("avatarController.applyOverlayState({pose:'sitting',anchor:'window',seat:'window',viewport:[0,0,1,1]});true");
+  assert.ok(await evaluate("!document.querySelector('[data-perch]') && document.getElementById('canvas-container').offsetTop===0"));
   assert.deepEqual(events.filter(e=>e.method==='Runtime.exceptionThrown').map(e=>e.params.exceptionDetails.text),[]);
 });
 }

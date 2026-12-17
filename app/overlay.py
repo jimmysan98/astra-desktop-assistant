@@ -37,6 +37,7 @@ WINDOWS = sys.platform == "win32"
 
 Rect = Tuple[int, int, int, int]
 SEAT_RATIO = 0.64
+TASKBAR_SEAT_ZOOM = 2.5
 # Contact lines also live in ui/avatar/avatar_motion.mjs. A prone figure
 # occupies a wide, low rectangle inside the same transparent host window.
 LYING_RATIO = 0.72
@@ -87,7 +88,8 @@ def is_fullscreen_rect(window_rect: Optional[Rect], monitor_bounds: Rect) -> boo
 
 
 def dock_rect(work: Rect, target: Optional[Rect], base: Tuple[int, int], anchor: str, feet: float,
-              seated: float = SEAT_RATIO, *, bounds: Optional[Rect] = None) -> Rect:
+              seated: float = SEAT_RATIO, *, bounds: Optional[Rect] = None,
+              size_percent: int = 100) -> Rect:
     """Physical pixels. Leave a margin and never clip the face at the top of a monitor."""
     x0, y0, x1, y1 = work
     work_w = max(1, x1 - x0)
@@ -103,11 +105,17 @@ def dock_rect(work: Rect, target: Optional[Rect], base: Tuple[int, int], anchor:
             width = min(width, max(1, round(height * LYING_ASPECT)))
         edge = y1 if anchor in TASKBAR_REST else target[1]
         bottom = bounds[3] if bounds else y1
+        leg_room = bottom - edge
+        if anchor == "taskbar_sit" and leg_room >= 32:
+            # A 48 px bar used to cap the entire viewport at 133 px.
+            # Enlarge the figure, then lift the seat instead of clipping feet.
+            leg_room *= TASKBAR_SEAT_ZOOM * size_percent / 100
         if bottom - edge < 32:
             # Vertical or auto-hidden taskbar. Keep the entire figure visible.
             edge = bottom - round(height * (1.0 - seated))
+            leg_room = bottom - edge
         scale = min(1.0, (edge - y0) / max(1, seated * height),
-                    (bottom - edge) / max(1, (1.0 - seated) * height))
+                    leg_room / max(1, (1.0 - seated) * height))
         if anchor in WINDOW_ANCHORS:
             start, end = max(x0, target[0]), min(x1, target[2])
             span = end - start
@@ -129,6 +137,14 @@ def dock_rect(work: Rect, target: Optional[Rect], base: Tuple[int, int], anchor:
         top = y1 - round(height * min(1.0, max(0.4, float(feet))))
     left = max(x0, min(right - width, x1 - width))
     return left, max(y0, top), width, height
+
+
+def taskbar_lift(figure: Rect, work: Rect, bounds: Rect, seat: Optional[str]) -> float:
+    """Distance from the seat to the taskbar in fractions of the scene height."""
+    if seat != "taskbar_sit" or bounds[3] - work[3] < 32:
+        return 0.0
+    _, top, _, height = figure
+    return max(0.0, (work[3] - top - round(height * SEAT_RATIO)) / height)
 
 
 def seat_viewport(figure: Rect, base: Tuple[int, int], bounds: Rect):
@@ -157,7 +173,7 @@ class DesktopMotion:
         self.anchor = None
         self.seat = None
 
-    def step(self, now, anchor, visible, work, bounds, target, base, feet):
+    def step(self, now, anchor, visible, work, bounds, target, base, feet, *, size_percent=100):
         if anchor != self.anchor:
             self.anchor, self.last, self.elapsed = anchor, None, 0.0
         dt = max(0, min(0.5, now - self.last)) if visible and self.last is not None else 0
@@ -176,7 +192,8 @@ class DesktopMotion:
             mode = "taskbar_lie" if mode == "window_lie" else "taskbar_sit"
         pose = dock_pose(work, target, mode)
         self.seat = mode if pose in REST_POSES else None
-        left, top, width, height = dock_rect(work, target, base, mode, feet, bounds=bounds)
+        left, top, width, height = dock_rect(work, target, base, mode, feet, bounds=bounds,
+                                            size_percent=size_percent)
         if mode == "walk":
             margin = min(12, max(0, (work[2] - work[0] - width) // 2))
             span = work[2] - work[0] - width - 2 * margin
@@ -413,6 +430,7 @@ class DesktopOverlay:
         self.scale = 100
         self.motion = DesktopMotion()
         self.viewport = None
+        self.seat_lift = 0.0
         self._timer = self._interval = 0
         self._free_origin = None
         self._held = False
@@ -458,6 +476,7 @@ class DesktopOverlay:
                 "pose": self.pose,
                 "seat": self.motion.seat if self.pose in REST_POSES else None,
                 "viewport": self.viewport,
+                "seat_lift": self.seat_lift,
                 "direction": self.motion.direction,
                 "scale": self.scale,
                 "hotkey": self.hotkey or "Alt+Z",
@@ -544,6 +563,7 @@ class DesktopOverlay:
             self.pose = initial_pose(anchor)
             self._applied = None
             self.viewport = None
+            self.seat_lift = 0.0
             self.motion.seat = None
         self._schedule()
         self._emit_ui_state()
@@ -579,7 +599,8 @@ class DesktopOverlay:
             feet = self.feet
             desired = self._desired
             held = self._held
-            base = tuple(round(d * self.scale / 100) for d in self._base)
+            size_percent = self.scale
+            base = tuple(round(d * size_percent / 100) for d in self._base)
         target = user.GetForegroundWindow()
         useful = bool(target and target != self.hwnd and not user.IsIconic(target))
         window_rect = None
@@ -606,7 +627,9 @@ class DesktopOverlay:
         full = is_fullscreen_rect(window_rect, bounds)
         show = desired and not full
         where, next_pose, interval = self.motion.step(
-            time.monotonic(), anchor, show and not held, work, bounds, window_rect, base, feet)
+            time.monotonic(), anchor, show and not held, work, bounds, window_rect, base, feet,
+            size_percent=size_percent)
+        lift = taskbar_lift(where, work, bounds, self.motion.seat)
         viewport = None
         if next_pose in REST_POSES:
             where, viewport = seat_viewport(where, base, bounds)
@@ -615,6 +638,7 @@ class DesktopOverlay:
             self._full = full
             self.pose = next_pose
             self.viewport = viewport
+            self.seat_lift = lift
         if self._shown != show:
             user.ShowWindowAsync(self.hwnd, 4 if show else 0)  # SW_SHOWNOACTIVATE / SW_HIDE
             self._shown = show

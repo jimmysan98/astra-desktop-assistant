@@ -16,7 +16,7 @@ from astra_assistant.app.assistant_services import AssistantServices
 from astra_assistant.app.avatar_library import AvatarLibrary, CHUNK_BYTES
 from astra_assistant.app.desktop_api import DesktopAPI
 from astra_assistant.app.overlay import (
-    DesktopMotion, LYING_ASPECT, LYING_RATIO, SEAT_RATIO, dock_rect, seat_viewport,
+    DesktopMotion, LYING_ASPECT, LYING_RATIO, SEAT_RATIO, dock_rect, seat_viewport, taskbar_lift,
 )
 
 
@@ -209,7 +209,23 @@ def test_walk_turn_pause_and_taskbar_seat(left, top, width, height, bar):
     assert pose == "sitting" and interval == 0
     assert top <= y and y + h <= bounds[3] and left <= x <= bounds[2] - w
     if bar:
-        assert abs(y + round(h * SEAT_RATIO) - work[3]) <= 1
+        assert h == min(height - bar, round(2.5 * bar / (1 - SEAT_RATIO)))
+        assert y + h == bounds[3]
+        assert abs(y + round(h * SEAT_RATIO) + h * taskbar_lift((x,y,w,h), work, bounds, motion.seat) - work[3]) <= 1
+
+
+@pytest.mark.parametrize("percent,expected", [(35, 117), (75, 250), (100, 333), (120, 400)])
+def test_taskbar_zoom_preserves_slider_and_does_not_clip(percent, expected):
+    work, bounds = (-1920, -220, 0, 812), (-1920, -220, 0, 860)
+    base = round(420 * percent / 100), round(600 * percent / 100)
+    box = dock_rect(work, None, base, "taskbar_sit", .97, bounds=bounds, size_percent=percent)
+    x, y, w, h = box
+    assert h == expected and abs(w - .7*h) <= 1
+    assert bounds[1] <= y < work[3] and y+h <= bounds[3]
+    (hx, hy, hw, hh), (dx, dy, dw, dh) = seat_viewport(box, base, bounds)
+    assert (round(hx+hw*dx),round(hy+hh*dy),round(hw*dw),round(hh*dh)) == box
+    assert taskbar_lift(box, work, bounds, "window") == 0
+    assert taskbar_lift(box, bounds, bounds, "taskbar_sit") == 0
 
 
 def test_window_seat_follows_visible_edge_and_recovers_after_maximise():
@@ -225,7 +241,9 @@ def test_window_seat_follows_visible_edge_and_recovers_after_maximise():
         (x, y, w, h), pose, _ = motion.step(time, "window", True, work, bounds, target, (420, 600), .97)
         assert pose == "sitting" and motion.seat == seat and motion.anchor == "window"
         edge = work[3] if seat == "taskbar_sit" else target[1]
-        assert abs(y + round(h * SEAT_RATIO) - edge) <= 1
+        lift = taskbar_lift((x,y,w,h), work, bounds, seat)
+        assert (lift > 0) == (seat == "taskbar_sit")
+        assert abs(y + round(h * SEAT_RATIO) + h * lift - edge) <= 1
         assert 0 <= y < edge < y + h <= bounds[3]
         (hx, hy, hw, hh), (dx, dy, dw, dh) = seat_viewport((x,y,w,h), (420,600), bounds)
         assert (hw, hh) == (420,600)
@@ -286,7 +304,8 @@ def test_auto_explores_then_rests_on_visible_window():
     assert pose == "sitting" and interval == 250
     assert pos == dock_rect(work, target, base, "window", .97, bounds=bounds)
     pos, pose, _ = step(13.2, None)
-    assert pose == "sitting" and abs(pos[1] + round(pos[3] * SEAT_RATIO) - 720) <= 1
+    assert pose == "sitting" and motion.seat == "taskbar_sit"
+    assert pos[3] == 333 and pos[1] + pos[3] == bounds[3]
     for i in range(80):
         pos, pose, interval = step(13.3 + i / 10)
     assert pose == "walking"

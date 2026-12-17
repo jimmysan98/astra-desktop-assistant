@@ -3,7 +3,7 @@ const MathUtils = {
   lerp: (a, b, t) => a + (b - a) * t,
 };
 import { AstraWebSocket, onPywebviewReady } from '../shared/ws_client.mjs';
-import { AvatarCues, screenPointToGaze } from './avatar_motion.mjs';
+import { AvatarCues, screenPointToGaze, SEAT_RATIO } from './avatar_motion.mjs';
 import { LipsyncController } from './lipsync.js';
 import { characterState, KUJIRA, loadCharacter } from './character.mjs';
 import { anchorPose, isResting, poseForModel, seatInstead, validAnchor, validPose } from './locomotion.mjs';
@@ -37,6 +37,7 @@ class AvatarController {
     this.doubleBlinkPending = false;
 
     this.pose = 'standing';
+    this.seatLift = 0;
     this.anchor = 'free';
     this.direction = -1;
     this.overlayHidden = false;
@@ -142,6 +143,7 @@ class AvatarController {
     try {
       this.viewer = await loadCharacter(this.canvas, { ...state, kind: nextKind, pose: this.pose, direction: this.direction });
       this.pose = poseForModel(this.pose, nextFile ? null : this.viewer.model);
+      this.positionSeat();
       if (nextFile || this.viewer.model !== 'kujira') this.anchor = seatInstead(this.anchor);
       this.viewer.setPose?.(this.pose);
       this.viewer.direction = this.direction;
@@ -176,14 +178,33 @@ class AvatarController {
       : validPose(pose) ? pose : 'standing';
     if (this.pose === next && this.viewer?.pose === next) return;
     this.pose = next;
+    this.positionSeat();
     if (!this.viewer || !this.isReady) return;
     this.viewer.setPose?.(next);
     this._captureAnimatedBones(this.viewer.vrm);
     this.boostRendering(600);
   }
 
+  positionSeat() {
+    const lift = this.pose === 'sitting' ? this.seatLift : 0;
+    // Move the entire pointer surface along with the art. Only its transparent
+    // margin may extend below the screen. Uploaded models have unknown bounds.
+    const margin = this.customFile ? 0 : this.viewer?.model === 'kujira' ? .12
+      : this.viewer?.model === 'white-haired-girl' ? .03 : 0;
+    const offset = Math.min(lift, margin);
+    this.canvas.parentElement.style.top = offset * 100 + '%';
+    this.container.style.setProperty('--perch-top', (SEAT_RATIO + offset) * 100 + '%');
+    this.container.style.setProperty('--perch-height', (lift - offset) * 100 + '%');
+    this.container.toggleAttribute('data-perch', lift > offset);
+  }
+
   applyOverlayState(detail) {
     if (!detail || typeof detail !== 'object') return;
+    if ('seat_lift' in detail || 'viewport' in detail || detail.pose && detail.pose !== 'sitting') {
+      this.seatLift = Number.isFinite(detail.seat_lift)
+        ? MathUtils.clamp(detail.seat_lift, 0, 1 - SEAT_RATIO) : 0;
+      this.positionSeat();
+    }
     if ('viewport' in detail || detail.pose && !isResting(detail.pose)) {
       const rect = detail.viewport;
       const [x,y,w,h] = Array.isArray(rect) && rect.length === 4 &&

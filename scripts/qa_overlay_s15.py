@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 os.environ["ASTRA_OFFLINE"] = "1"
 from astra_assistant.app.overlay import (
-    LYING_RATIO, SEAT_RATIO, configure_webview_composition, dock_rect, initial_pose, prepare_form, seat_viewport,
+    LYING_RATIO, SEAT_RATIO, configure_webview_composition, dock_rect, initial_pose, prepare_form, seat_viewport, taskbar_lift,
 )
 from astra_assistant.app.window_manager import Win32Utils
 
@@ -116,7 +116,8 @@ def check_windows(plate, avatar):
         host, viewport = seat_viewport(box, initial[2:], monitor) if mode != "free" else (box, None)
         assert host[2:] == initial[2:]
         user.SetWindowPos(fg, -1, *host, 0x4010)
-        state = dict(anchor=mode, pose=initial_pose(mode), viewport=viewport)
+        state = dict(anchor=mode, pose=initial_pose(mode), viewport=viewport,
+                     seat_lift=taskbar_lift(box, work, monitor, mode))
         avatar.evaluate_js(f"avatarController.applyOverlayState({json.dumps(state)});true")
         for _ in range(40):
             time.sleep(.025)
@@ -160,15 +161,25 @@ def check_windows(plate, avatar):
         for mode, edge in cases:
             place(dock_rect(work, target, initial[2:], mode, .97, bounds=monitor), mode)
             time.sleep(.55)
-            # Verify occupied silhouette on both sides of the real contact
-            # line on the test panel, including the tiny 48 px taskbar case.
+            # Check the contact line and the elevated seat on a 48 px bar.
             contact = LYING_RATIO if initial_pose(mode) == "lying" else SEAT_RATIO
+            offset, rise = avatar.evaluate_js("""(() => {
+                const box = document.querySelector('#app-container');
+                const stage = document.querySelector('#canvas-container');
+                const rect = box.getBoundingClientRect();
+                return [(stage.getBoundingClientRect().top-rect.top)/rect.height,
+                        (parseFloat(getComputedStyle(box, '::before').height)||0)/rect.height];
+            })()""")
+            if mode == "taskbar_sit":
+                assert height == 333 and offset > 0 and rise > 0
+            else:
+                assert offset == 0 and rise == 0
             pose = avatar.evaluate_js("avatar.getViewer().pose")
-            if pose != initial_pose(mode) or abs(bounds.top + round(height * contact) - edge) > 1:
+            if pose != initial_pose(mode) or abs(bounds.top + round(height * (contact + offset + rise)) - edge) > 1:
                 raise AssertionError(f"Смещение опоры у {model}, {mode}")
             missing = []
             for y in (.36, contact, .83):
-                if not any(root(point(x/100, y)) == fg for x in range(24, 80, 2)):
+                if not any(root(point(x/100, y + offset)) == fg for x in range(24, 80, 2)):
                     missing.append(y)
                     failures.append(f"{model} {mode} y={y}")
             print(mode,width,height,"missing",missing,avatar.evaluate_js(

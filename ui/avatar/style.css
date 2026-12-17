@@ -45,6 +45,20 @@ html, body {
   display: none;
 }
 
+/* Join the raised hem to the taskbar on narrow bottom bars. */
+#app-container[data-perch]::before {
+  content: "";
+  position: absolute;
+  left: 25%;
+  width: 50%;
+  top: var(--perch-top);
+  height: var(--perch-height);
+  border-radius: 12% 12% 0 0 / 40% 40% 0 0;
+  background: linear-gradient(180deg, #49557a, #222941 35%, #1a1f34e6);
+  box-shadow: inset 0 1px #becdf8a6, inset 0 4px 8px #0f152a80;
+  pointer-events: none;
+}
+
 /* 3D Canvas Layer */
 #canvas-container {
   touch-action: none;
