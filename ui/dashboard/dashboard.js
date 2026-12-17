@@ -182,7 +182,7 @@ function init() {
   onPywebviewReady((bridge) => {
     if (!bridge) return;
     api = bridge;
-    if (chatArchive.active) restoreConversation();
+    restoreConversation();
     workbench.connect(api);
     commands.connect(api);
     if (currentTab === 'flows') commands.open();
@@ -599,7 +599,7 @@ function restoreConversation() {
   }).catch(() => {
     if (threadSwitch !== pending) return;
     switchFailed = true;
-    feedback('chat-feedback', 'Не удалось сменить чат. Выберите чат ещё раз.', 'error');
+    feedback('chat-feedback', 'Не удалось сменить чат. Откройте новый чат и вернитесь к нужной беседе.', 'error');
   }).finally(() => {
     if (threadSwitch !== pending) return;
     threadSwitch = null;

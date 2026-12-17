@@ -488,6 +488,7 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   await until(() => evaluate('document.documentElement.dataset.theme === "pearl"'), 'restored settings');
   await until(() => evaluate('!document.querySelector("#voice-select").disabled'), 'restored bridge settings');
   assert.equal(await evaluate('document.querySelector("#voice-select").value'), 'eugene');
+  assert.deepEqual(await evaluate('fixture.history'), [], 'empty dashboard resets a running backend on reload');
   await click('#btn-last-chat');
   assert.equal(await content('.chat-msg-user .chat-bubble-text'), 'Привет');
   assert.deepEqual(await evaluate('fixture.history'), restored, 'only approved pairs survive a page reload');
