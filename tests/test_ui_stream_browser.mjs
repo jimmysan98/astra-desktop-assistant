@@ -79,6 +79,7 @@ function installFixture(hasWhite) {
         return { ok: true };
       },
       open_source: async (url) => { fixture.calls.push(['source', url]); return { ok: true }; },
+      open_search_once: async (token) => { fixture.calls.push(['search', token]); return true; },
       get_voice_access: async () => fixture.access ??= {offline:location.search === '?offline',fish:{saved:false,enabled:false},elevenlabs:{saved:false,enabled:false}},
       set_voice_access: async (service, enabled, key, forget) => {
         fixture.access[service] = {enabled, saved: !forget && Boolean(key || fixture.access[service].saved)};
@@ -429,6 +430,17 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   await click('#btn-clear-chat');
   assert.equal(await visible('#chat-empty'), true);
   assert.equal(await evaluate('document.querySelectorAll("[data-thread-id]").length'), 1);
+  await receive({ type: 'chat.user', id: 'search_1', text: 'Найди информацию о Байкале' });
+  const ticket = 'f'.repeat(32);
+  await receive({ type: 'chat.done', id: 'search_1', text: 'Поиск выключен.', cancelled: false,
+    search_offer: { query: '<b>Байкал</b>', token: ticket } });
+  assert.equal(await content('.search-once'), 'Открыть в Google · <b>Байкал</b>');
+  assert.equal(await evaluate('document.querySelectorAll(".search-once b").length'), 0);
+  assert.equal(await evaluate('JSON.stringify(localStorage).includes("f".repeat(32))'), false);
+  await click('.search-once');
+  assert.deepEqual(await evaluate('fixture.calls.at(-1)'), ['search', ticket]);
+  assert.equal(await evaluate('document.querySelector(".search-once")'), null);
+  await click('#btn-clear-chat');
   await click('[data-tab="desktop"]');
   await receive({ type: 'telemetry', cpu: 12, ram: 61, gpu: 15 });
   assert.equal(await content('#gpu-val-text'), '15%');

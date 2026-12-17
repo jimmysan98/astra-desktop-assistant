@@ -51,6 +51,7 @@ let chatDirty = true;
 let renderedThread = null;
 let followChat = true;
 const chatRows = new Map();
+let searchOffer = null;
 const pendingReplies = new Set();
 const turns = new Map();
 const finishedTurns = new Map();
@@ -522,6 +523,23 @@ function updateBubble(message) {
   if (!view) return;
   if (view.content.textContent !== message.text) view.content.textContent = message.text;
   if (view.status.textContent !== message.status) view.status.textContent = message.status;
+  if (searchOffer?.message === message && !view.searchButton) {
+    const { token, query } = searchOffer;
+    const button = node('button', 'source-link search-once');
+    button.type = 'button';
+    button.append(icon('link'), node('span', '', 'Открыть в Google · ' + query));
+    button.title = 'Отправить в Google только этот запрос · ' + query;
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      clearSearchOffer();
+      try {
+        if (await api.open_search_once(token)) return;
+      } catch { /* The request can expire or be revoked by a profile change. */ }
+      toast('Поиск не открылся. Повторите запрос в чате.');
+    });
+    view.searchButton = button;
+    view.sources.after(button);
+  }
   if (view.renderedSources === message.sources) return;
   view.renderedSources = message.sources;
   view.sources.hidden = !message.sources.length;
@@ -558,7 +576,13 @@ function renderConversation() {
   chatDirty = false;
 }
 
+function clearSearchOffer() {
+  if (searchOffer) chatRows.get(searchOffer.message)?.searchButton?.remove();
+  searchOffer = null;
+}
+
 function selectConversation() {
+  clearSearchOffer();
   followChat = true;
   get('chat-input-text').value = '';
   setComposerTools(false);
@@ -646,6 +670,7 @@ function receiveMic(message) {
 }
 
 function startTurn(id, text, recognized = false) {
+  clearSearchOffer();
   const thread = chatArchive.ensure();
   const turn = { thread, reply: null, stopping: false };
   turns.set(id, turn);
@@ -779,6 +804,13 @@ function handleMessage(message) {
     showChatMessage(turn.thread, turn.reply);
   }
   if (type === 'chat.done') {
+    const offer = message.search_offer;
+    if (!message.cancelled && turn.reply && turn.thread === chatArchive.active && id === activeTurnId &&
+        api?.open_search_once && typeof offer?.token === 'string' && /^[a-f0-9]{32}$/.test(offer.token) &&
+        typeof offer.query === 'string' && offer.query.length <= 800) {
+      // Keep the token outside localStorage and never parse links or actions out of reply text.
+      searchOffer = { message: turn.reply, token: offer.token, query: offer.query };
+    }
     finishTurn(id, message.cancelled ? 'Ответ остановлен' : '');
     renderConnection();
   }

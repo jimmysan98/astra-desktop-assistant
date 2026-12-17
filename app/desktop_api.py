@@ -384,6 +384,10 @@ class DesktopAPI:
         except Exception:
             return {"error": "Сервис погоды временно недоступен."}
 
+    def open_search_once(self, token):
+        runtime = getattr(self, "_runtime", None)
+        return bool(runtime and isinstance(token, str) and runtime.services.open_search_once(token))
+
     def open_source(self, url):
         if not getattr(self, "_runtime", None) or offline() or not self._runtime.services.profile["web"]:
             return False

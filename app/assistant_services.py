@@ -12,11 +12,12 @@ import threading
 import uuid
 import time
 from tempfile import NamedTemporaryFile
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from .providers.llm import _MODES
 from .action_targets import CommandLaunch, LAUNCH_REPLIES, local_executable, web_url
 from .avatar_library import AvatarLibrary, KINDS
+from .desktop_intents import desktop_command, local_search, open_desktop, search_query
 from .overlay import ANCHORS, LYING_TO_SITTING
 from . import cloud_ai
 from .cloud_session import CloudSession
@@ -30,6 +31,13 @@ EXAMPLE = dict(phrase="хочу играть", action="steam", target="570", ena
 
 class AssistantError(RuntimeError):
     """Only user-facing descriptions. Never include upstream response bodies."""
+
+
+class SearchOffer(AssistantError):
+    """Pending request for a click, never a URL supplied by the user or a model."""
+    def __init__(self, query, message):
+        super().__init__(message)
+        self.query = query
 
 
 class ModelKeys(VoiceAccess):
@@ -180,6 +188,7 @@ class AssistantServices:
             delta_timeout_s=delta_timeout_s,
         )
         self.recent = {}
+        self._search_offer = None
         self.thread_id = uuid.uuid4().hex
         self.root = Path(root or USER_CONFIG_FILE.parent)
         self.keys = ModelKeys(self.root)
@@ -290,6 +299,8 @@ class AssistantServices:
                 Path(f.name).unlink(missing_ok=True)
             if any(profile[k] != self.profile[k] for k in ("provider", "model", "memory")):
                 self.reset_thread()
+            if profile != self.profile:
+                self._search_offer = None
             self.profile, self.commands, self.avatar = profile, commands, avatar
             self.avatar_model, self.avatar_anchor, self.avatar_scale = avatar_model, avatar_anchor, avatar_scale
 
@@ -297,6 +308,7 @@ class AssistantServices:
         with self.lock:
             self.thread_id = uuid.uuid4().hex
             self.recent.clear()
+            self._search_offer = None
 
     def remember_turn(self, mode, text, answer, thread_id=None):
         with self.lock:
@@ -323,28 +335,33 @@ class AssistantServices:
                 return True, line[matched.end():]
         return False, line
 
+    def _command_for(self, line):
+        phrase = normalize(line)
+        return self.commands.get(phrase) or desktop_command(phrase)
+
+    @staticmethod
+    def _needs_name(row):
+        return bool(row and row["enabled"] and row["action"] != "say")
+
     def speech_address(self, text):
         """Require the selected name for a spoken launch, including in free chat."""
         called, line = self.addressed(text)
         if not called:
-            # Also accept "хочу играть, Астра" for an exact saved launch only.
+            # Accept "хочу играть, Астра" for an exact launch only.
             name = normalize(self.profile["wake_name"])
             suffix = r"[\s-]+".join(map(re.escape, re.split(r"[\s-]+", name)))
             match = re.search(r"[\s,.:!?…—–]+" + suffix + r"[.!?…\s]*$", line.lower().replace("ё", "е"))
             if match:
                 phrase = line[:match.start()]
-                candidate = self.commands.get(normalize(phrase))
-                if candidate and candidate["enabled"] and candidate["action"] in LAUNCH_REPLIES:
+                if self._needs_name(self._command_for(phrase)):
                     return True, phrase
-        row = self.commands.get(normalize(line))
-        if row and row["enabled"] and row["action"] in LAUNCH_REPLIES:
+        if self._needs_name(self._command_for(line)):
             return self.addressed(text, strict=True)[0], line
         return called, line
 
     def accepts_speech(self, text):
         called, line = self.speech_address(text)
-        row = self.commands.get(normalize(line))
-        needs_name = self.profile["wake_only"] or (row and row["enabled"] and row["action"] in LAUNCH_REPLIES)
+        needs_name = self.profile["wake_only"] or self._needs_name(self._command_for(line))
         return called or not needs_name
 
     def plan_action(self, text, core, *, microphone=False):
@@ -352,8 +369,7 @@ class AssistantServices:
         called, line = self.speech_address(text) if microphone else self.addressed(text)
         if called and not line:
             return "Слушаю."
-        phrase = normalize(line)
-        row = self.commands.get(phrase)
+        row = self._command_for(line)
         if row:
             # A disabled custom phrase must not fall through to a built-in system action.
             if not row["enabled"]:
@@ -379,10 +395,10 @@ class AssistantServices:
 
     def finish_launch(self, launch, cancelled=None):
         with self.lock:
-            current = self.commands.get(launch.key)
+            current = self._command_for(launch.key)
             if ((cancelled and cancelled.is_set()) or launch.thread_id != self.thread_id
                     or launch.wake_name != self.profile["wake_name"] or current != launch.row
-                    or not current["enabled"]):
+                    or not current or not current["enabled"]):
                 raise asyncio.CancelledError
             return self.execute(current)
 
@@ -404,14 +420,38 @@ class AssistantServices:
         if problem:
             return problem
         try:
+            if action == "desktop":
+                return open_desktop(target)
             os.startfile("steam://rungameid/" + target if action == "steam" else target)
         except OSError:
             return "Не удалось запустить. Проверьте установку приложения."
         return "Готово."
 
+    def offer_search(self, query, thread_id):
+        with self.lock:
+            if thread_id != self.thread_id or offline():
+                return None
+            token = uuid.uuid4().hex
+            self._search_offer = (token, query, time.monotonic() + 120)
+            return {"token": token, "query": query}
+
+    def open_search_once(self, token):
+        with self.lock:
+            offer = self._search_offer
+            if not offer or offline() or token != offer[0] or time.monotonic() >= offer[2]:
+                return False
+            self._search_offer = None
+            url = "https://www.google.com/search?" + urlencode({"q": offer[1]})
+            try:
+                os.startfile(web_url(url))
+                return True
+            except (OSError, ValueError):
+                return False
+
     async def tools(self, text, emit, memory, scope):
         _, line = self.addressed(text)
-        if match := re.fullmatch(r"(?:найди|покажи) файл\s+(.+)", line, re.I):
+        if match := re.fullmatch(r"(?:найди|покажи|поищи|можешь найти)[, ]+(?:мне )?"
+                                 r"(?:на (?:компьютере|диске|пк) )?(?:файл[ы]?|документы?)\s+(.+)", line, re.I):
             files = await asyncio.to_thread(find_files, match[1].strip(" .?!"), self.profile["folder"])
             if files:
                 return "Нашла файлы", "\n" + "\n".join(files)
@@ -424,19 +464,27 @@ class AssistantServices:
         if re.fullmatch(r"(?:какая |скажи |покажи )?(?:сейчас )?погода(?: сейчас| сегодня)?[?.!]*", line, re.I):
             w = await weather(self.profile)
             return f"{w['city']}. {w['description']}. Температура {w['temperature']} °C.", ""
-        if match := re.fullmatch(r"(?:найди в интернете|поищи в интернете|поиск в интернете|загугли)\s+(.+)", line, re.I):
-            if offline() or not self.profile["web"]:
-                raise AssistantError("Разрешите интернет в настройках для поиска.")
-            from . import cloud_ai
+        if local_search(line):
+            return "Для поиска на компьютере скажите «найди файл» и часть названия.", ""
+        query = search_query(line)
+        if query is not None:
+            if not query:
+                return "Что именно найти? Например, «найди информацию о Байкале».", ""
+            if len(query) > 400:
+                return "Сократите поисковый запрос до 400 символов.", ""
+            if offline():
+                raise AssistantError("Поиск в интернете недоступен при автономном запуске.")
+            if not self.profile["web"]:
+                raise SearchOffer(query, "Поиск в Астре выключен. В чате можно открыть этот запрос в браузере.")
             try:
                 if self.keys.status()["brave"]:
-                    items = await cloud_ai.search_brave(match[1], self.keys.require("brave"))
+                    items = await cloud_ai.search_brave(query, self.keys.require("brave"))
                 else:
-                    items = await cloud_ai.search(match[1])
+                    items = await cloud_ai.search(query)
             except Exception:
-                raise AssistantError("Поиск недоступен. Проверьте соединение и настройки.") from None
+                raise SearchOffer(query, "Поиск недоступен. В чате можно открыть запрос в браузере.") from None
             if not items:
-                return "По этому запросу ничего не нашлось.", ""
+                raise SearchOffer(query, "По этому запросу ничего не нашлось. Попробуйте поиск в браузере.")
             emit("chat.sources", items=items[:5])
             return (items[0]["snippet"] or items[0]["title"])[:460], ""
         return None

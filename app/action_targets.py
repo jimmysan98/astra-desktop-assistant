@@ -21,7 +21,7 @@ LAUNCH_REPLIES = {
 
 @dataclass(frozen=True)
 class CommandLaunch:
-    """Snapshot of a saved command, never constructed from generated text."""
+    """Snapshot of a saved or built-in command, never constructed from model text."""
     key: str
     row: dict
     thread_id: str
@@ -29,7 +29,9 @@ class CommandLaunch:
 
     @property
     def reply(self) -> str:
-        return self.row.get("reply", LAUNCH_REPLIES[self.row["action"]])
+        if "reply" in self.row:
+            return self.row["reply"]
+        return LAUNCH_REPLIES[self.row["action"]]
 
 
 def web_url(value: str) -> str:

@@ -171,6 +171,7 @@ class Pipeline:
             thread_id = self.services.thread_id
         memory_on = self.services is None or self.services.profile["memory"]
         microphone = bool(pcm) or recognized_ms is not None
+        offered_query = None
         last_rate = 0
         cancelled = threading.Event()
 
@@ -253,7 +254,7 @@ class Pipeline:
             return disabled
 
         async def produce():
-            nonlocal text, launch
+            nonlocal text, launch, offered_query
             check_thread()
             if mode not in MODES:
                 raise ValueError("Unknown mode")
@@ -302,9 +303,13 @@ class Pipeline:
                 emit("avatar.cue", emotion="happy", gesture="none")
             suffix = ""
             if reply is None and self.services:
-                tool = await self.services.tools(text, emit, self.memory, scope)
-                if tool:
-                    reply, suffix = tool
+                from .assistant_services import SearchOffer
+                try:
+                    tool = await self.services.tools(text, emit, self.memory, scope)
+                    if tool:
+                        reply, suffix = tool
+                except SearchOffer as offer:
+                    offered_query, reply = offer.query, str(offer)
             if reply is not None:
                 await ingest(reply)
             else:
@@ -367,7 +372,10 @@ class Pipeline:
                 except Exception:
                     emit("warning", message="Не удалось сохранить диалог.")
             t.status = "text_only" if t.total_ms is None else "partial_audio" if audio_failed else "ok"
-            emit("voice.done" if speak_only else "chat.done", text=result, cancelled=False)
+            extra = {}
+            if offered_query:
+                extra["search_offer"] = self.services.offer_search(offered_query, thread_id)
+            emit("voice.done" if speak_only else "chat.done", text=result, cancelled=False, **extra)
         except asyncio.CancelledError:
             cancelled.set()
             t.status = "cancelled"
