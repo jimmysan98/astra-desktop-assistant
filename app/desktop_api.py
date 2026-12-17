@@ -274,13 +274,31 @@ class DesktopAPI:
         except Exception:
             return {"error": "Проверьте устройство и права записи профиля."}
 
-    def new_conversation(self):
+    def new_conversation(self, history=None):
         if not getattr(self, "_runtime", None):
             return False
-        self._runtime.services.reset_thread()
+        try:
+            self._runtime.services.reset_thread(history)
+        except ValueError:
+            return False
         if hasattr(self._runtime, "cancel_dialogue"):
             self._runtime.cancel_dialogue()
         return True
+
+    def memory_records(self, scope="user", offset=0):
+        try:
+            entries = asyncio.run(self._runtime.pipeline.memory.records(scope, offset))
+            return {"records": entries[:10], "more": len(entries) > 10}
+        except Exception:
+            return {"error": "Не удалось прочитать сохранённые записи."}
+
+    def forget_record(self, scope, row_id, text):
+        try:
+            if asyncio.run(self._runtime.pipeline.memory.forget(scope, row_id, text)):
+                return {"ok": True}
+        except Exception:
+            pass
+        return {"error": "Запись не найдена или изменилась. Обновите список."}
 
     def get_commands(self):
         if not getattr(self, "_runtime", None):

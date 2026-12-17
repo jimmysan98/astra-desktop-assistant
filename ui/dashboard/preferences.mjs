@@ -65,6 +65,12 @@ export async function initPreferences(api) {
     #preferences label:has(input[type=checkbox]) {display:grid;grid-template-columns:auto minmax(0,1fr);cursor:pointer}
     #preferences input[type=checkbox] {width:16px;height:16px;accent-color:var(--accent-cyan)}
     #preferences section {min-width:0;max-width:none}
+    #pf-records summary {cursor:pointer;font-weight:600}
+    #pf-records[open] summary {margin-bottom:10px}
+    #pf-record-list {list-style:none;padding:0;max-height:260px;overflow:auto}
+    #pf-record-list li {display:flex;align-items:center;gap:8px;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border-subtle)}
+    #pf-record-list span {min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+    #pf-record-list button {flex:none}
     </style>
     <div class="pref-grid">
       <section class="settings-section-card control-card">
@@ -72,7 +78,18 @@ export async function initPreferences(api) {
         <label>Как к вам обращаться<input id="pf-name" placeholder="Ваше имя" maxlength="60"></label>
         <label>Характер Астры<textarea id="pf-persona" placeholder="Отвечай кратко, с лёгкой иронией. Обращайся на ты." rows="3" maxlength="1000"></textarea></label>
         <label><input id="pf-memory" type="checkbox"> Использовать память для ответов</label>
-        <p>История чатов хранится отдельно на этом устройстве. Удалить чат можно в его заголовке.</p>
+        <p>Астра учитывает до 8 последних вопросов и ответов выбранного чата. Игровой режим хранит отдельный контекст. Скажите «Запомни, что я люблю джаз», чтобы сохранить запись и для других чатов.</p>
+        <p>История чатов остаётся на устройстве. При включённой памяти облачная модель получает контекст и подходящие записи. Чат можно удалить в его заголовке.</p>
+        <details id="pf-records" hidden>
+          <summary>Что запомнила Астра</summary>
+          <label>Записи<select id="pf-record-scope"><option value="user">Обычные чаты</option><option value="game">Игровой режим</option></select></label>
+          <p id="pf-record-status" role="status"></p>
+          <ul id="pf-record-list"></ul>
+          <div class="pref-row">
+            <button type="button" class="clay-btn" id="pf-record-prev">Назад</button>
+            <button type="button" class="clay-btn" id="pf-record-next">Далее</button>
+          </div>
+        </details>
         <label>Папка для команды «Найди файл…»<input id="pf-folder" placeholder="По умолчанию — папка пользователя"></label>
       </section>
       <section class="settings-section-card control-card" id="pf-speech">
@@ -177,6 +194,57 @@ export async function initPreferences(api) {
     return result;
   }
   const {keys = {}, offline, native, ...profile} = check(await api.get_profile());
+  if (api.memory_records && api.forget_record) {
+    const details = el('records'), list = el('record-list'), select = el('record-scope');
+    const note = el('record-status'), prev = el('record-prev'), next = el('record-next');
+    let page = 0, revision = 0;
+    details.hidden = false;
+    async function loadRecords(offset) {
+      const current = ++revision, scope = select.value;
+      list.replaceChildren();
+      prev.hidden = next.hidden = true;
+      if (!details.open) return;
+      note.textContent = 'Загружаю записи…';
+      try {
+        const {records, more} = check(await api.memory_records(scope, offset));
+        if (current !== revision) return;
+        if (!records.length && offset) return loadRecords(offset - 10);
+        page = offset;
+        prev.hidden = !page;
+        next.hidden = !more;
+        note.textContent = records.length ? 'Удаление записи не меняет историю чатов.' : 'Здесь появятся записи по просьбе «Запомни…».';
+        for (const record of records) {
+          const row = document.createElement('li'), text = document.createElement('span');
+          text.textContent = record.text;
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'clay-btn';
+          remove.textContent = 'Забыть';
+          remove.onblur = () => { remove.textContent = 'Забыть'; };
+          remove.onclick = async () => {
+            if (remove.textContent === 'Забыть') {
+              remove.textContent = 'Удалить?';
+              return;
+            }
+            remove.disabled = true;
+            try {
+              check(await api.forget_record(scope, record.id, record.text));
+              if (current === revision) await loadRecords(page);
+            } catch {
+              if (current === revision) note.textContent = 'Не удалось удалить запись. Откройте список заново.';
+            }
+          };
+          row.append(text, remove);
+          list.append(row);
+        }
+      } catch {
+        if (current === revision) note.textContent = 'Не удалось загрузить записи.';
+      }
+    }
+    details.ontoggle = select.onchange = () => loadRecords(0);
+    prev.onclick = () => loadRecords(page - 10);
+    next.onclick = () => loadRecords(page + 10);
+  }
   const provider = () => el('provider').value;
   const catalogs = new Map();
   const drafts = new Map();
@@ -439,7 +507,6 @@ export async function initPreferences(api) {
   };
   el('pause_ms').oninput();
   switchModel();
-  window.addEventListener('astra-thread', () => { api.new_conversation?.()?.catch?.(() => {}); });
   send('profile',profile);
   for (const brave of [true,false]) for (const remove of [true,false]){
     bind((remove?'clear':'add')+(brave?'-brave':''), async ()=>{

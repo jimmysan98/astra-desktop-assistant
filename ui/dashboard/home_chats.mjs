@@ -4,6 +4,7 @@ const KEY = 'astra_chat_history_v1';
 const CHAT_LIMIT = 40;
 const MESSAGE_LIMIT = 120;
 const SENDERS = new Set(['user', 'astra', 'jarvis']);
+const VALID_TURN = /^[a-zA-Z0-9_-]{1,128}$/;
 const get = (id) => document.getElementById(id);
 
 export function safeSources(items) {
@@ -40,6 +41,8 @@ function load() {
           text: message.text,
           status: typeof message.status === 'string' ? message.status : '',
           sources: safeSources(message.sources),
+          pair: typeof message.pair === 'string' && VALID_TURN.test(message.pair) ? message.pair : undefined,
+          scope: ['game', 'user'].includes(message.scope) ? message.scope : undefined,
         }];
       });
       return messages.length ? [{ id: chat.id, title: chat.title, messages }] : [];
@@ -47,6 +50,31 @@ function load() {
   } catch {
     return [];
   }
+}
+
+function excerpt(text, length) {
+  const chars = Array.from(text.trim());
+  if (chars.length <= length) return text.trim();
+  const tail = Math.floor(length / 3);
+  return chars.slice(0, length - tail - 1).join('') + '…' + chars.slice(-tail).join('');
+}
+
+export function conversationHistory(thread) {
+  // A turn can finish after another one has started. Never pair by position.
+  const questions = new Map();
+  const pairs = [];
+  for (const message of thread?.messages || []) {
+    if (!message.pair || !message.text.trim()) continue;
+    if (message.sender === 'user') {
+      questions.set(message.pair, message.text);
+    } else if (message.scope && !message.status && questions.has(message.pair)) {
+      pairs.push({ scope: message.scope, question: excerpt(questions.get(message.pair), 1400),
+        answer: excerpt(message.text, 2300) });
+      questions.delete(message.pair);
+    }
+  }
+  const count = { user: 0, game: 0 };
+  return pairs.reverse().filter(pair => ++count[pair.scope] <= 8).reverse();
 }
 
 function titleFrom(text) {
@@ -75,7 +103,6 @@ export function createChatArchive(onSelect, onStorageError) {
   function select(thread) {
     if (active === thread && thread) return;
     active = thread;
-    window.dispatchEvent(new CustomEvent('astra-thread', { detail: { id: thread?.id || '' } }));
     if (thread) setHistoryOpen(true);
     renderList();
     onSelect();

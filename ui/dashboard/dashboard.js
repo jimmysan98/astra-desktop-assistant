@@ -1,5 +1,5 @@
 import { initLibrary } from './voice_library.mjs';
-import { createChatArchive, safeSources } from './home_chats.mjs';
+import { conversationHistory, createChatArchive, safeSources } from './home_chats.mjs';
 import { initCommands } from './home_commands.mjs';
 import { initWorkshop } from './home_workshop.mjs';
 import { initSettingsPages, renderProfile } from './home_settings.mjs';
@@ -41,6 +41,8 @@ let chatFrame = null;
 let micFrame = null;
 let mic = { level: 0, speech: false, message: '' };
 let chatArchive;
+let threadSwitch = null;
+let switchFailed = false;
 let workbench;
 let commands;
 let workshop;
@@ -180,6 +182,7 @@ function init() {
   onPywebviewReady((bridge) => {
     if (!bridge) return;
     api = bridge;
+    if (chatArchive.active) restoreConversation();
     workbench.connect(api);
     commands.connect(api);
     if (currentTab === 'flows') commands.open();
@@ -421,7 +424,7 @@ function renderConnection() {
   get('pill-ai-status').classList.toggle('active', ready);
   get('pill-ai-status').querySelector('.status-dot').classList.toggle('status-dot-online', ready);
   get('ai-connection-state').textContent = label;
-  get('btn-send-chat').disabled = !ready;
+  get('btn-send-chat').disabled = !ready || Boolean(threadSwitch) || switchFailed;
   const stop = get('btn-stop-chat');
   stop.hidden = !ready || !turn || turn.thread !== chatArchive.active;
   stop.disabled = Boolean(turn?.stopping);
@@ -581,8 +584,34 @@ function clearSearchOffer() {
   searchOffer = null;
 }
 
+function restoreConversation() {
+  if (!api?.new_conversation) return;
+  switchFailed = false;
+  const thread = chatArchive.active;
+  const previous = threadSwitch;
+  const pending = Promise.resolve(previous).then(async () => {
+    if (threadSwitch !== pending) return;
+    if (!await api.new_conversation(conversationHistory(thread))) {
+      // Never send a new question with context from a different chat.
+      if (!await api.new_conversation([])) throw new Error();
+      toast('История недоступна. Начат разговор без контекста.');
+    }
+  }).catch(() => {
+    if (threadSwitch !== pending) return;
+    switchFailed = true;
+    feedback('chat-feedback', 'Не удалось сменить чат. Выберите чат ещё раз.', 'error');
+  }).finally(() => {
+    if (threadSwitch !== pending) return;
+    threadSwitch = null;
+    renderConnection();
+  });
+  threadSwitch = pending;
+  renderConnection();
+}
+
 function selectConversation() {
   clearSearchOffer();
+  restoreConversation();
   followChat = true;
   get('chat-input-text').value = '';
   setComposerTools(false);
@@ -677,6 +706,7 @@ function startTurn(id, text, recognized = false) {
   activeTurnId = id;
   if (text) {
     const user = chatArchive.append(thread, 'user', text, recognized ? 'Голосовой ввод' : '');
+    turn.question = user;
     showChatMessage(thread, user);
     chatArchive.persist();
   }
@@ -694,7 +724,7 @@ function sendChat(event) {
     feedback('chat-feedback', 'Сообщение слишком длинное. Сократите его и отправьте снова.', 'error');
     return;
   }
-  if (stream.state !== 'ready') return;
+  if (stream.state !== 'ready' || threadSwitch || switchFailed) return;
 
   const id = crypto.randomUUID();
   if (!stream.send('chat.send', { id, text, mode: get('ai-mode').value })) {
@@ -804,6 +834,10 @@ function handleMessage(message) {
     showChatMessage(turn.thread, turn.reply);
   }
   if (type === 'chat.done') {
+    if (!message.cancelled && turn.question && turn.reply && ['user', 'game'].includes(message.memory_scope)) {
+      turn.question.pair = turn.reply.pair = id;
+      turn.reply.scope = message.memory_scope;
+    }
     const offer = message.search_offer;
     if (!message.cancelled && turn.reply && turn.thread === chatArchive.active && id === activeTurnId &&
         api?.open_search_once && typeof offer?.token === 'string' && /^[a-f0-9]{32}$/.test(offer.token) &&

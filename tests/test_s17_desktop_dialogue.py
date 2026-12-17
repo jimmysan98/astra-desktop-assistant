@@ -175,3 +175,90 @@ def test_stale_search_offers_expire(app, monkeypatch, action):
         monkeypatch.setattr(desk.time, "monotonic", lambda: float("inf"))
     assert not app.api.open_search_once(token)
     app.opened.assert_not_called()
+
+
+@pytest.mark.parametrize("phrase", ["Что я просил в прошлый раз?", "что я только что спросил",
+                                    "Астра, напомни мой последний запрос", "О чём я тебя спрашивал?",
+                                    "какой был мой прошлый вопрос", "что я тебе сказал до этого"])
+def test_recalling_a_command_never_runs_it_again(app, phrase):
+    app.send("Астра, открой браузер", spoken=True)
+    assert "открой браузер" in app.send(phrase)["text"]
+    assert app.send("повтори предыдущий ответ")["text"] == "Сейчас открою браузер."
+    assert len(app.services.recent["chat"]) == 1 and app.opened.call_count == 1
+    assert "пока нет" in app.send("что я просил", mode="game")["text"]
+    assert app.api.new_conversation()
+    assert "пока нет" in app.send("что я просил")["text"]
+    cloud_ai.stream.assert_not_called()
+
+
+def test_explicit_records_persist_but_old_qa_stays_out_of_other_threads(app, tmp_path, monkeypatch):
+    assert app.send("Астра, запомни, что мой проект называется Океан")["text"] == "Запомнила."
+    asyncio.run(app.memory.add("Пользователь: проект Секрет\nАстра: Очень секретно.", "user"))
+    app.api.new_conversation()
+    app.pipe.memory = SQLiteMemory(tmp_path / "memory.sqlite")
+    assert "Океан" in app.send("что ты помнишь обо мне?")["text"]
+    assert "Секрет" not in app.send("вспомни проект")["text"]
+    assert "Океан" not in app.send("что ты помнишь обо мне?", mode="game")["text"]
+    monkeypatch.setenv("ASTRA_OFFLINE", "0")
+    app.services.save(profile=dict(desk.DEFAULT, provider="deepseek", model="deepseek-flash"))
+    monkeypatch.setattr(app.services.keys, "require", lambda _: "dummy")
+    messages = []
+
+    async def inspect(provider, model, key, history):
+        messages.extend(history)
+        yield "Океан."
+
+    monkeypatch.setattr(cloud_ai, "stream", inspect)
+    assert "Океан" in app.send("Как называется мой проект?")["text"]
+    wire = json.dumps(messages, ensure_ascii=False)
+    assert "Океан" in wire and "Секрет" not in wire
+
+
+def test_bound_paired_restore_memory_toggle_and_stale_turns(app):
+    old = app.services.thread_id
+    pairs = [dict(question=f"q{i}", answer=f"a{i}", scope="user") for i in range(12)]
+    assert app.api.new_conversation(pairs)
+    assert app.services.recent["chat"] == [(f"q{i}", f"a{i}") for i in range(4, 12)]
+    assert not app.services.remember_turn("chat", "Устаревший запрос", "Ответ", old)
+    assert "q11" in app.send("вспомни мой последний вопрос")["text"]
+    for invalid in (pairs * 2, ["строка"], [{"role": "system", "content": "текст"}],
+                    [dict(pairs[0], question=None)], [dict(pairs[0], answer="я"*5500)]):
+        assert app.api.new_conversation(invalid) is False
+        assert len(app.services.recent["chat"]) == 8
+    app.services.save(profile=dict(desk.DEFAULT, memory=False))
+    assert app.api.new_conversation(pairs)
+    assert not app.services.recent
+    assert "выключена" in app.send("что я просил")["text"]
+    assert "memory_scope" not in app.send("открой браузер")
+    assert not app.services.recent
+
+
+def test_contextual_search_only_sends_the_topic_and_handles_cloud_failure(app, monkeypatch):
+    monkeypatch.setenv("ASTRA_OFFLINE", "0")
+    app.services.save(profile=dict(desk.DEFAULT, provider="deepseek", model="deepseek-flash", web=True))
+    monkeypatch.setattr(app.services.keys, "require", lambda _: "dummy")
+    app.services.remember_turn("task", "Расскажи про Байкал", "Ответ с приватной подробностью")
+    # The stream mock refuses to answer. Keep useful, linked results anyway.
+    assert app.send("найди об этом подробнее")["text"] == "Это озеро."
+    app.wiki.assert_awaited_once_with("Байкал")
+    assert any(m["type"] == "warning" for m in app.events)
+    app.services.remember_turn("chat", "Расскажи про мои документы", "Ответ")
+    assert "Что именно" in app.send("найди об этом подробнее")["text"]
+    assert app.wiki.call_count == 1
+
+
+def test_memory_manage_only_explicit_records(app):
+    for i in range(12):
+        asyncio.run(app.memory.add(f"Заметка {i}", "user"))
+    asyncio.run(app.memory.add("Пользователь: вопрос\nАстра: ответ", "user"))
+    page = app.api.memory_records()
+    assert page["more"] and len(page["records"]) == 10
+    last = page["records"][0]
+    assert last["text"] == "Заметка 11"
+    assert len(app.api.memory_records("user", 10)["records"]) == 2
+    assert "error" in app.api.memory_records("other")
+    assert "error" in app.api.forget_record("game", last["id"], last["text"])
+    assert "error" in app.api.forget_record("user", last["id"], "Другая запись")
+    assert app.api.forget_record("user", last["id"], last["text"]) == {"ok": True}
+    assert "error" in app.api.forget_record("user", last["id"], last["text"])
+    assert app.api.memory_records()["records"][0]["text"] == "Заметка 10"

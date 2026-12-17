@@ -80,6 +80,10 @@ function installFixture(hasWhite) {
       },
       open_source: async (url) => { fixture.calls.push(['source', url]); return { ok: true }; },
       open_search_once: async (token) => { fixture.calls.push(['search', token]); return true; },
+      new_conversation: async (turns) => { fixture.history = turns; return true; },
+      memory_records: async (scope) => ({records: scope === 'user' && !fixture.forgot ?
+        [{id: 7, text: '<b>Важно</b>'}] : [], more: false}),
+      forget_record: async (...args) => { fixture.forgot = args; return {ok: true}; },
       get_voice_access: async () => fixture.access ??= {offline:location.search === '?offline',fish:{saved:false,enabled:false},elevenlabs:{saved:false,enabled:false}},
       set_voice_access: async (service, enabled, key, forget) => {
         fixture.access[service] = {enabled, saved: !forget && Boolean(key || fixture.access[service].saved)};
@@ -203,6 +207,14 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   await click('[data-tab="ai"]');
   await click('[data-settings-target="pf-ai"]');
   await until(() => evaluate('document.activeElement.id === "pf-ai"'), 'provider settings link');
+  await evaluate('document.querySelector("#pf-records").open = true');
+  await until(() => evaluate('document.querySelector("#pf-record-list span")?.textContent === "<b>Важно</b>"'), 'memory record');
+  assert.equal(await evaluate('document.querySelector("#pf-record-list b")'), null);
+  await click('#pf-record-list button');
+  assert.equal(await content('#pf-record-list button'), 'Удалить?');
+  await click('#pf-record-list button');
+  await until(() => evaluate('!document.querySelector("#pf-record-list button")'), 'record removed');
+  assert.deepEqual(await evaluate('fixture.forgot'), ['user', 7, '<b>Важно</b>']);
   await click('[data-tab="voice"]');
   await click('[data-settings-target="pf-microphone"]');
   await until(() => evaluate('document.activeElement.id === "pf-microphone"'), 'microphone settings link');
@@ -396,6 +408,11 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   assert.equal(await visible('#chat-empty'), true);
   await click('#btn-last-chat');
   assert.equal(await content('.chat-msg-user .chat-bubble-text'), 'Привет');
+  assert.deepEqual(await evaluate('fixture.history'), [], 'cancelled and failed turns stay out of model context');
+  await receive({ type: 'chat.user', id: 'remember_1', text: 'Мой голосовой вопрос' });
+  await receive({ type: 'chat.done', id: 'remember_1', text: 'Завершённый ответ', memory_scope: 'user', cancelled: false });
+  await receive({ type: 'chat.user', id: 'private_1', text: 'Покажи файл' });
+  await receive({ type: 'chat.done', id: 'private_1', text: 'Личный путь', cancelled: false });
   const originalChat = await evaluate('document.querySelector("[data-thread-id][aria-current]").dataset.threadId');
   await click('#btn-new-chat');
   await click('#composer-tools-toggle');
@@ -409,7 +426,10 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   const webChat = await evaluate('document.querySelector("[data-thread-id][aria-current]").dataset.threadId');
   await click(`[data-thread-id="${originalChat}"]`);
   assert.equal(await content('.chat-msg-user .chat-bubble-text'), 'Привет');
+  const restored = [{ scope: 'user', question: 'Мой голосовой вопрос', answer: 'Завершённый ответ' }];
+  assert.deepEqual(await evaluate('fixture.history'), restored);
   await click(`[data-thread-id="${webChat}"]`);
+  assert.deepEqual(await evaluate('fixture.history'), []);
   assert.match(await content('.chat-msg-astra .chat-bubble-text'), /два дня/);
   assert.equal(await content('.source-link'), 'Казанский кремль');
   assert.match(await content('#current-chat-title'), /^Что посмотреть/);
@@ -470,6 +490,7 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   assert.equal(await evaluate('document.querySelector("#voice-select").value'), 'eugene');
   await click('#btn-last-chat');
   assert.equal(await content('.chat-msg-user .chat-bubble-text'), 'Привет');
+  assert.deepEqual(await evaluate('fixture.history'), restored, 'only approved pairs survive a page reload');
   await click('[data-tab="desktop"]');
   assert.equal(await evaluate('document.querySelector("#desktop-widgets").firstElementChild.dataset.widget'), 'tasks');
   assert.equal(await content('#calendar-events-list .timeline-title'), 'Ревью дизайна');

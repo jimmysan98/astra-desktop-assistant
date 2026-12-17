@@ -20,7 +20,8 @@ _TITLES = {
 }
 _OPEN = re.compile(
     r"(?:(?:пожалуйста|пж)[, ]+)?"
-    r"(?:(?:можешь|можно) (?:мне )?(?:открыть|запустить)|открой|включи|запусти)"
+    r"(?:(?:ты )?(?:можешь|можно|сможешь)[, ]+(?:(?:мне|пожалуйста)[, ]+){0,2}"
+    r"(?:открыть|запустить)|открой|включи|запусти)"
     r"[, ]+(?:(?:мне|пожалуйста)[, ]+){0,2}([а-яa-z ]+?)(?:[, ]+пожалуйста)?"
 )
 
@@ -61,8 +62,8 @@ _LOCAL_QUERY = re.compile(
 )
 _SEARCH = re.compile(
     r"(?:пожалуйста[, ]+)?"
-    r"(?:(?:можешь|можно) (?:мне )?(?:найти|поискать)|найди|поищи|погугли|загугли|"
-    r"поиск в интернете|узнай в интернете|найти информацию)"
+    r"(?:(?:ты )?(?:можешь|можно|сможешь)[, ]+(?:(?:мне|пожалуйста)[, ]+){0,2}(?:найти|поискать)|"
+    r"найди|поищи|погугли|загугли|посмотри в интернете|поиск в интернете|узнай в интернете|найти информацию)"
     r"(?:[, ]+(?P<query>.+))?", re.I,
 )
 _PREFIX = re.compile(
@@ -87,3 +88,30 @@ def search_query(line: str) -> str | None:
 
 def local_search(line: str) -> bool:
     return bool(_SEARCH.fullmatch(line) and _LOCAL_QUERY.search(line))
+
+
+_REFERENCE = re.compile(
+    r"(?:(?:побольше|больше|подробнее|еще|дополнительно) )?"
+    r"(?:(?:о|об|про) )?(?:это|этом|нее|него|нем|ней|них|них же|эту тему|этой теме)"
+    r"(?: еще| подробнее| побольше| больше)?"
+)
+
+
+def resolve_topic(query: str, previous: list, addressed) -> str:
+    """Resolve a reference from an explicit topic, never forward entire previous messages."""
+    if not _REFERENCE.fullmatch(query.casefold().replace("ё", "е")):
+        return query
+    for question, _ in reversed(previous):
+        _, line = addressed(question)
+        prior = search_query(line)
+        if prior and _REFERENCE.fullmatch(prior.casefold().replace("ё", "е")):
+            continue
+        if prior is None:
+            subject = re.fullmatch(r"(?:кто так(?:ой|ая|ие)|что такое|расскажи (?:мне )?(?:о|об|про)) "
+                                   r"([\w -]{2,100})[.!?]*", line, re.I)
+            prior = subject[1] if subject else ""
+        if (not prior or _LOCAL_QUERY.search(prior) or re.search(
+                r"\b(?:я|мне|меня|мои|мой|моей|парол\w*|ключ\w*|токен\w*)\b|@|://", prior, re.I)):
+            return ""
+        return prior
+    return ""

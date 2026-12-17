@@ -172,6 +172,7 @@ class Pipeline:
         memory_on = self.services is None or self.services.profile["memory"]
         microphone = bool(pcm) or recognized_ms is not None
         offered_query = None
+        search_items = []
         last_rate = 0
         cancelled = threading.Event()
 
@@ -180,6 +181,9 @@ class Pipeline:
                 raise asyncio.CancelledError
 
         def emit(kind, **data):
+            if kind == "chat.sources":
+                check_thread()
+                search_items[:] = data["items"][:5]
             self.emit(kind, id=turn_id, **data)
 
         async def ingest(delta, final=False):
@@ -310,23 +314,38 @@ class Pipeline:
                         reply, suffix = tool
                 except SearchOffer as offer:
                     offered_query, reply = offer.query, str(offer)
-            if reply is not None:
+            summarize = (search_items and self.services is self.llm
+                         and self.services.profile["provider"] != "none")
+            if reply is not None and not summarize:
                 await ingest(reply)
             else:
                 try:
-                    context = await self.memory.search(text, scope, limit=5) if memory_on else []
+                    lookup = self.memory.search
+                    if self.services and hasattr(type(self.memory), "facts"):
+                        lookup = self.memory.facts
+                    context = await lookup(text, scope, limit=5) if memory_on else []
                 except Exception:
                     context = []
                     emit("warning", message="Память недоступна.")
+                check_thread()
                 llm_start = perf_counter()
                 ids = dict(turn_id=turn_id, thread_id=thread_id) if self.services is self.llm else {}
-                async with aclosing(self.llm.stream(text, mode, context, **ids)) as stream:
-                    async for delta in stream:
-                        if not delta:
-                            continue
-                        if t.llm_ttft_ms is None:
-                            t.llm_ttft_ms = elapsed(llm_start)
-                        await ingest(delta)
+                if summarize:
+                    ids["sources"] = search_items
+                from .assistant_services import AssistantError
+                try:
+                    async with aclosing(self.llm.stream(text, mode, context, **ids)) as stream:
+                        async for delta in stream:
+                            if not delta:
+                                continue
+                            if t.llm_ttft_ms is None:
+                                t.llm_ttft_ms = elapsed(llm_start)
+                            await ingest(delta)
+                except AssistantError:
+                    if not summarize or t.llm_ttft_ms is not None:
+                        raise
+                    emit("warning", message="Модель недоступна. Показываю фрагмент из первого источника.")
+                    await ingest(reply)
             await ingest("", True)
             if suffix:
                 answer.append(suffix)
@@ -342,6 +361,7 @@ class Pipeline:
             conversational, audio_failed = await asyncio.gather(producer, consumer)
             check_thread()
             result = "".join(answer).strip()
+            successful_launch = False
             if launch:
                 # A successful write can still leave PCM in the device buffer.
                 if last_rate and not audio_failed:
@@ -357,6 +377,7 @@ class Pipeline:
                             raise asyncio.CancelledError
                 check_thread()
                 message = await asyncio.to_thread(self.services.finish_launch, launch, cancelled)
+                successful_launch = message == "Готово." and not speak_only
                 if not result or message != "Готово.":
                     extra = (" " if result else "") + message
                     result += extra
@@ -364,15 +385,20 @@ class Pipeline:
                         emit("chat.delta", text=extra)
                     if message != "Готово.":
                         emit("warning", message=message)
-            if conversational and memory_on and (
-                not self.services or self.services.remember_turn(mode, text, result, thread_id)
-            ):
+            remembered = False
+            # Never remember a preview, a cancelled/failed launch, file paths, or an echo
+            # of a previous answer. A recall must not replace the turn it is about.
+            if memory_on and (conversational or search_items or successful_launch):
+                remembered = not self.services or self.services.remember_turn(mode, text, result, thread_id)
+            if conversational and remembered:
                 try:
                     await self.memory.add(f"Пользователь: {text}\nАстра: {result}", scope)
                 except Exception:
                     emit("warning", message="Не удалось сохранить диалог.")
             t.status = "text_only" if t.total_ms is None else "partial_audio" if audio_failed else "ok"
             extra = {}
+            if remembered and self.services:
+                extra["memory_scope"] = scope
             if offered_query:
                 extra["search_offer"] = self.services.offer_search(offered_query, thread_id)
             emit("voice.done" if speak_only else "chat.done", text=result, cancelled=False, **extra)
