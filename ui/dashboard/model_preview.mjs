@@ -1,6 +1,6 @@
 import { AvatarCues, LYING_RATIO, SEAT_RATIO } from '../avatar/avatar_motion.mjs';
 import { LipsyncController } from '../avatar/lipsync.js';
-import { KUJIRA, WHITE, characterState, loadCharacter, validateImageBuffer, validateVrmBuffer } from '../avatar/character.mjs';
+import { KUJIRA, KUJIRA_MINI, WHITE, characterState, loadCharacter, validateImageBuffer, validateVrmBuffer } from '../avatar/character.mjs';
 import { anchorPose, isResting, poseForModel, seatInstead, validAnchor, validPose } from '../avatar/locomotion.mjs';
 
 export async function loadModelPreview(canvas, status, cueButtons) {
@@ -14,11 +14,13 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   const seatHint = connected ? document.getElementById('avatar-seat-hint') : null;
   const scene = canvas.closest?.('.model-preview');
   const models = connected ? document.getElementById('avatar-model') : null;
+  const formats = connected ? document.getElementById('avatar-format') : null;
   const credit = connected ? document.getElementById('avatar-credit') : null;
   const petHint = connected ? document.getElementById('kujira-pet-hint') : null;
   const scale = connected ? document.getElementById('avatar-scale') : null;
   const scaleValue = connected ? document.getElementById('avatar-scale-value') : null;
-  const library = await api?.get_avatar_library?.() || [WHITE, KUJIRA];
+  const entries = await api?.get_avatar_library?.();
+  const library = entries?.length ? entries : [WHITE, KUJIRA];
 
   const lipsync = new LipsyncController();
   const abortController = new AbortController();
@@ -37,6 +39,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   let customFile = null;
   let customLabel = '';
   let state = { pose: 'standing', ...characterState(await api?.get_avatar?.()) };
+  let kujira = state.kind === '2d' ? KUJIRA_MINI : KUJIRA;
   if (canvas.parentElement) canvas.parentElement.style.position = 'relative';
 
   function setFileNote(message = '', isError = false) {
@@ -114,6 +117,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   function formatStatus(nextState, loadedViewer) {
     const meta = loadedViewer.vrm?.meta;
     const name = customLabel || nextState.label || meta?.name || meta?.title || 'Астра';
+    if (nextState.kind === '2d') return name + ' · 2D · Мини';
     if (nextState.kind === '2.5d') {
       return customFile ? `${name} · 2.5D (локальный файл)` : name + ' · 2.5D';
     }
@@ -157,16 +161,24 @@ export async function loadModelPreview(canvas, status, cueButtons) {
         button.className = 'avatar-choice';
         button.dataset.model = item.model;
         button.dataset.kind = item.kind;
+        button.setAttribute('aria-label', item.label);
         const name = document.createElement('strong');
         name.textContent = item.label;
         const format = document.createElement('small');
-        format.textContent = item.kind === '3d' ? '3D · VRM' : item.model === 'kujira' ? '2.5D · LivLiv' : '2.5D · Портрет';
+        format.textContent = item.kind === '3d' ? '3D · VRM' : item.model === 'kujira' ? '2D / 2.5D · LivLiv' : '2.5D · Портрет';
         button.append(name, format);
         return button;
       }));
     }
     for (const button of models.children) {
       button.setAttribute('aria-pressed', String(button.dataset.model === state.model && !customFile));
+    }
+    if (formats) {
+      formats.hidden = state.model !== 'kujira' || Boolean(customFile);
+      formats.disabled = false;
+      for (const button of formats.children) {
+        button.setAttribute('aria-current', String(button.dataset.kind === state.kind));
+      }
     }
     models.disabled = false;
   }
@@ -175,6 +187,8 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     if (!item || disposed) return;
     const prev = { state, customFile, customLabel };
     if (models) models.disabled = true;
+    if (formats) formats.disabled = true;
+    if (fileInput) fileInput.disabled = true;
     if (anchorSelect) anchorSelect.disabled = true;
     customFile = null;
     customLabel = '';
@@ -185,7 +199,11 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       if (!await load(next)) return;
       const saved = await api?.set_avatar?.(next.kind, next.model);
       if (saved?.error) throw new Error(saved.error);
+      if (saved?.model && (saved.kind !== next.kind || saved.model !== next.model)) {
+        throw new Error('Приложение не подтвердило выбранный формат персонажа.');
+      }
       state = { ...next, ...saved, model: next.model, anchor: anchorSelect?.value };
+      if (state.model === 'kujira') kujira = state.kind === '2d' ? KUJIRA_MINI : KUJIRA;
     } catch (error) {
       state = prev.state;
       customFile = prev.customFile;
@@ -195,6 +213,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       await load(state).catch(() => {});
     } finally {
       if (anchorSelect) anchorSelect.disabled = false;
+      if (fileInput) fileInput.disabled = false;
       showChoices();
     }
   }
@@ -215,7 +234,12 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     const model = event.target.closest('button')?.dataset.model;
     if (!model || models.disabled) return;
     if (!customFile && model === state.model) return setFileNote();
-    choose(library.find(item => item.model === model));
+    choose(model === 'kujira' ? kujira : library.find(item => item.model === model));
+  }, { signal });
+  formats?.addEventListener('click', event => {
+    const kind = event.target.closest('button')?.dataset.kind;
+    if (!kind || formats.disabled || models?.disabled || state.model !== 'kujira' || customFile || state.kind === kind) return;
+    choose(kind === '2d' ? KUJIRA_MINI : KUJIRA);
   }, { signal });
 
   if (fileInput) {

@@ -59,7 +59,7 @@ def test_kujira_lying_restore_and_change_model(tmp_path, anchor, seat, kind, mod
 
 
 @pytest.mark.parametrize("kind,model", [
-    ("3d", "white-haired-girl"), ("2.5d", "kujira"),
+    ("3d", "white-haired-girl"), ("2.5d", "kujira"), ("2d", "kujira"),
 ])
 def test_persist_selected_character_and_motion(tmp_path, kind, model):
     api = api_at(tmp_path)
@@ -67,6 +67,7 @@ def test_persist_selected_character_and_motion(tmp_path, kind, model):
         pytest.skip("Personal VRM is only installed on the owner's desktop")
     assert any(it["model"] == model for it in api.get_avatar_library())
     saved = api.set_avatar(kind, model)
+    assert (saved["kind"], saved["model"]) == (kind, model)
     assert saved["custom"] == (model == "white-haired-girl")
     api._runtime.pipeline.emit.assert_called_once_with("avatar.cue", **saved)
     assert api.set_avatar_anchor("walk")["pose"] == "walking"
@@ -79,6 +80,24 @@ def test_persist_selected_character_and_motion(tmp_path, kind, model):
     with pytest.raises(ValueError):
         again.set_avatar("3d", "kujira")
     assert again.get_avatar() == saved
+
+
+@pytest.mark.parametrize("anchor", ["window_lie", "taskbar_lie", "window", "taskbar_sit"])
+def test_kujira_format_changes_preserve_support_and_library(tmp_path, anchor):
+    api = api_at(tmp_path)
+    api.set_avatar("2.5d", "kujira")
+    api.set_avatar_anchor(anchor)
+    api.set_avatar_scale(75)
+    for kind in ("2d", "2.5d", "2d"):
+        api.set_avatar(kind, "kujira")
+        api = api_at(tmp_path)
+        assert api.get_avatar()["kind"] == kind
+        assert api._runtime.services.avatar_anchor == anchor
+        assert api._runtime.services.avatar_scale == 75
+        assert [a["model"] for a in api.get_avatar_library()].count("kujira") == 1
+        with pytest.raises(ValueError):
+            api.set_avatar("2d", "white-haired-girl")
+    assert api_at(tmp_path).get_avatar()["kind"] == "2d"
 
 
 @pytest.mark.parametrize("kind,old", [

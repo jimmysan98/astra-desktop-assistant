@@ -11,7 +11,7 @@ import struct
 from tempfile import NamedTemporaryFile
 
 
-KINDS = ("3d", "2.5d")
+KINDS = ("3d", "2.5d", "2d")
 CHUNK_BYTES = 768 * 1024
 EXTENSIONS = {".vrm": "3d", ".png": "2.5d", ".jpg": "2.5d", ".jpeg": "2.5d", ".webp": "2.5d"}
 BUILTINS = (
@@ -91,8 +91,11 @@ class AvatarLibrary:
 
     def resolve(self, kind, model):
         if kind not in KINDS:
-            raise ValueError("Выберите 2.5D или 3D.")
+            raise ValueError("Выберите 2D, 2.5D или 3D.")
         for item in self.entries():
+            # Two renderers share one character and the same licensed assets.
+            if kind == "2d" and model == item["model"] == "kujira":
+                return dict(item, kind=kind)
             if item["kind"] == kind and (model is None or item["model"] == model):
                 return item
         raise ValueError("Модель недоступна. Выберите другого персонажа.")

@@ -8,12 +8,17 @@ const ink = '#1c2048', skin = '#855a76';
 const navy = ['#323865', '#484f89', '#353c74', '#212752', '#141b3e'];
 export const hairClip = new Path2D('M0 0 H1024 V1300 L916 1290 Q851 1122 848 942 L765 884 L729 806 H301 L265 884 L180 960 Q167 1114 111 1281 H0Z');
 const bodice = new Path2D('M402 384 H633 V555 L817 559 L823 765 L896 873 Q891 950 799 971 L713 952 L675 1098 H381 L357 979 L332 954 L223 971 Q152 930 148 880 L224 755 L209 566 L409 553Z');
-const crown = new Path2D('M5 0 H1023 V526 L748 521 L670 693 L344 689 L271 517 H5Z');
+export const crown = new Path2D('M5 0 H1023 V526 L748 521 L670 693 L344 689 L271 517 H5Z');
 const nearLock = new Path2D('M0 500 L267 500 Q271 724 176 922 L139 1247 L1 1290Z');
 const farLock = new Path2D('M742 492 L1024 492 V1299 L906 1285 Q821 1068 826 819 Z');
+const chest = new Path2D('M430 439 H622 L612 589 L769 615 L765 817 Q799 933 688 982 L679 1100 H378 L361 981 Q310 881 326 768 L320 607 L422 585Z');
+const puff = new Path2D('M332 585 Q371 600 390 663 L350 800 L350 937 L332 991 L213 986 L200 954 L133 892 L170 817 L215 767 L198 581Z');
+const frontLocks = new Path2D('M285 393 H758 L720 548 L774 824 H276 L340 555Z');
+const outerLocks = new Path2D('M0 494 L241 510 L224 748 L150 1020 L113 1260 H0Z M1024 460 L839 514 L838 679 L871 955 L924 1260 H1024Z');
+const forearm = new Path2D('M222 922 Q272 883 342 928 L342 969 L309 1117 L270 1216 L207 1365 L196 1472 L0 1472 L0 1352 L106 1221 L178 1087 L206 1032Z');
 // Trace the underside of the lace over the knees in the atlas, drawing the
 // legs between the front hem and the violet fabric on the far side.
-const insideSkirt = new Path2D('M490 1340 L490 573 L551 536 L553 491 L591 479 L590 434 L636 391 L633 361 L652 347 L661 313 L684 299 L698 280 L719 270 L754 269 L790 283 L819 301 L843 338 L852 372 L875 409 L882 451 L930 477 L967 550 L992 1340Z');
+const insideSkirt = new Path2D('M490 1340 L490 573 L551 536 L553 491 L591 479 L590 434 L636 391 L633 361 L652 347 L661 313 L684 299 L698 280 L719 270 L754 269 L790 283 L819 301 L843 338 L852 372 L875 409 L882 451 L930 477 L967 550 L1100 680 L1100 1340Z');
 
 function transformed(ctx,x,y,rotation,draw) {
   ctx.save();
@@ -44,17 +49,17 @@ function fluke(ctx,x,y,angle,scale=1) {
 function seatedTail(ctx,t) {
   // Root under the back bow. The fluke lags the tip of the peduncle.
   const s = Math.sin(t*1.54);
-  const x = -114 + 6*s, y = 419 + 3*Math.cos(t*1.54);
-  ctx.beginPath(); ctx.moveTo(-60,244);
-  ctx.bezierCurveTo(-192,300,-206,383,x-6,y+3);
+  const x = -110 + 6*s, y = 411 + 3*Math.cos(t*1.54);
+  ctx.beginPath(); ctx.moveTo(-60,243);
+  ctx.bezierCurveTo(-190,275,-216,371,x-6,y+3);
   ctx.quadraticCurveTo(x+4,y+7,x+7,y-3);
-  ctx.bezierCurveTo(-162,375,-145,333,-55,319);
+  ctx.bezierCurveTo(-159,371,-146,321,-55,319);
   ctx.closePath();
   ctx.fillStyle = ramp(ctx,-181,-74,['#3b458a','#303773','#1f234b','#333967']);
   ctx.strokeStyle=ink; ctx.lineWidth=1.6; ctx.fill(); ctx.stroke();
-  shape(ctx,'M-94 261 Q-175 311 -174 365 C-182 327 -142 284 -94 261Z','#e2e8ffad',null);
-  shape(ctx,'M-144 395 C-192 345 -123 284 -77 267 Q-147 328 -144 395Z','#7f87d426',null);
-  fluke(ctx,x,y,2.55+.09*Math.sin(t*1.54-.63),1.02);
+  shape(ctx,'M-91 254 Q-171 290 -175 345 C-183 306 -142 270 -91 254Z','#e2e8ffad',null);
+  shape(ctx,'M-143 390 C-193 335 -123 274 -77 257 Q-147 318 -143 390Z','#7f87d426',null);
+  fluke(ctx,x,y,2.55+.09*Math.sin(t*1.54-.63),.99);
 }
 
 function raisedTail(ctx,t) {
@@ -96,14 +101,22 @@ function lowerLeg(ctx, kneeX, kneeY, length, angle, far, toe) {
 
 function seatDress(ctx,atlas,t) {
   const x=-130, y=191, sx=.307, sy=.278;
+  // Close the waist under the sash when the near arm leaves the lap.
+  shape(ctx,'M-38 201 Q-9 207 18 200 L21 228 L-45 236Z',
+    ramp(ctx,-44,18,['#101329','#343963','#202449']),'#171b37',1);
   ctx.drawImage(atlas,10,48,963,635,x+10*sx,y+48*sy,963*sx,635*sy);
   ctx.save();
   ctx.translate(x,y); ctx.scale(sx,sy);
   ctx.clip(insideSkirt);
   ctx.scale(1/sx,1/sy); ctx.translate(-x,-y);
-  const kick = Math.sin(t*2.05) * (.044+.021*Math.sin(t*.83));
-  lowerLeg(ctx,110,281,186,-.024+kick,true,-.05+kick*.4);
-  lowerLeg(ctx,78,285,187,-.115+.034*Math.sin(t*2.05+1.9),false,.045+kick*.42);
+  // The seated skirt has the same knee sockets in both formats. A small
+  // phase lag lets the shoes sway together without crossing at the ankles.
+  const swing = .042 + .022*Math.sin(t*.83);
+  const phase = t*2.05+.19*Math.sin(.93*t);
+  const far = swing*Math.sin(phase);
+  const near = swing*Math.sin(phase+.52);
+  lowerLeg(ctx,110,281,182,-.155+far,true,-.034+far*.4);
+  lowerLeg(ctx,78,285,185,-.201+near,false,.044+near*.42);
   ctx.restore();
 }
 
@@ -172,10 +185,24 @@ function sleeve(ctx,elbow,wrist,width=1) {
 
 function lapHand(ctx,x,y,rotation,far) {
   transformed(ctx,x,y,rotation,() => {
+    ctx.scale(.84,.85);
     shape(ctx,'M-4 -6 Q5 -8 12 -7 C22 -6 29 3 35 11 Q36 16 31 13 Q32 17 28 16 Q29 20 24 18 Q21 20 19 17 L10 11 Q8 15 1 13 L-5 9Z',
       ramp(ctx,-7,32,far?['#d19494','#f5cbc0','#fbded1']:['#e9bba8','#fff0db','#ffdfd1','#fac9b9']),skin,1.05);
     shape(ctx,'M31 13 Q27 6 20 3 M28 16 Q24 9 17 6 M24 18 Q20 12 14 9 M11 11 L6 8',null,'#ac6a74',.85);
     shape(ctx,'M0 -5 Q11 -9 22 -2 Q15 -4 8 -2Z','#fff5e5',null);
+  });
+}
+
+function lapSleeve(viewer,elbow,wrist,far) {
+  // Align the embroidered cuff from p01 with the wrist instead of drawing
+  // two round joints on top of the puff sleeve. The far arm is foreshortened.
+  const dx=wrist[0]-elbow[0], dy=wrist[1]-elbow[1], ctx=viewer.ctx;
+  transformed(ctx,...elbow,Math.atan2(-dx,dy),() => {
+    ctx.scale(far ? .152 : .18,Math.hypot(dx,dy)/552);
+    ctx.rotate(-.354);
+    ctx.translate(-285,-949);
+    ctx.clip(forearm);
+    viewer.part('body');
   });
 }
 
@@ -228,63 +255,112 @@ function whalePlush(ctx,t,hug,bob) {
   });
 }
 
-function seatArms(viewer,t,cues,bob) {
+function seatArms(viewer,bob,lift,sweep,hug,t) {
   const ctx=viewer.ctx;
-  const {lift,sweep}=greeting(t,cues);
-  const blend=Math.min(1,(4-viewer.hug)/.5,viewer.hug/.6);
-  const hug=blend*blend*(3-2*blend)*(1-lift);
-  const near=[-61,197+bob], far=[32,190+bob];
+  const near=[-21-39*hug-38*lift,195+bob-5*hug], far=[44,181+bob];
   // Overlapping palms lie along the slope of the apron, with both thumbs
   // toward the viewer. During a greeting the hand pivots about the elbow.
-  const farWrist=[35+31*hug,236-35*hug];
-  sleeve(ctx,far,farWrist,.85);
+  const farWrist=[44+22*hug,232-31*hug];
+  lapSleeve(viewer,far,farWrist,true);
   if(hug>.001) whalePlush(ctx,t,hug,bob);
-  lapHand(ctx,farWrist[0]+2,farWrist[1]-1,.12-1.58*hug,true);
-  const a=.95*lift;
-  near[0]-=16*a;
-  const dx=77+9*hug, dy=45-50*hug;
+  lapHand(ctx,farWrist[0]+2,farWrist[1]-1,.15-1.61*hug,true);
+  const dx=54+31*hug, dy=43-40*hug;
   const turn=lift*(-2.74+.12*sweep);
   const wrist=[near[0]+dx*Math.cos(turn)-dy*Math.sin(turn),near[1]+dx*Math.sin(turn)+dy*Math.cos(turn)];
-  sleeve(ctx,near,wrist,.92);
+  // Pivot the near sleeve at the shoulder, with its cuff meeting the
+  // elbow throughout the wave and the whale hug.
+  const shoulder=[-31,126+bob];
+  const angle=Math.atan2(shoulder[0]-near[0],near[1]-shoulder[1]);
+  transformed(ctx,...shoulder,angle,() => {
+    ctx.scale(.217,Math.hypot(near[0]-shoulder[0],near[1]-shoulder[1])/317);
+    ctx.translate(-277,-639);
+    ctx.clip(puff);
+    viewer.part('body');
+  });
+  oval(ctx,near[0],near[1],10,9,'#222443');
+  lapSleeve(viewer,near,wrist,false);
   if(lift>.02) {
     transformed(ctx,...wrist,-.86+turn+.25*sweep,() => {
       ctx.scale(.74,.84);
       drawHand(ctx,0,0,-1,0);
     });
-  } else lapHand(ctx,...wrist,-.06-.5*hug,false);
+  } else lapHand(ctx,...wrist,.065-.625*hug,false);
 }
 
-function hair(viewer,t,clip,dx=0) {
-  const ctx=viewer.ctx;
+function seatShadow(ctx,x,y,rx,ry,alpha) {
   ctx.save();
-  ctx.translate(513,490); ctx.rotate(.012*Math.sin(t*1.52));ctx.translate(-513,-490);
-  ctx.clip(clip);
-  viewer.part('back_hair',dx-viewer.gazeX*7);
+  ctx.translate(x,y); ctx.scale(rx,ry);
+  const g=ctx.createRadialGradient(0,0,0,0,0,1);
+  g.addColorStop(0,'rgba(12,15,46,'+alpha+')');
+  g.addColorStop(1,'rgba(12,15,46,0)');
+  ctx.fillStyle=g; ctx.fillRect(-1,-1,2,2);
   ctx.restore();
+}
+
+// Long curls fall behind each shoulder. The original shoulders mask a strip
+// in the LivLiv hair texture that becomes visible in three-quarter view.
+function seatedLocks(viewer,t) {
+  const ctx=viewer.ctx;
+  for(const side of [-1,1]) {
+    ctx.save();
+    ctx.scale(side,1);
+    ctx.rotate(.028*Math.sin(1.55*t+side));
+    const hair=ctx.createLinearGradient(0,2,0,128);
+    hair.addColorStop(0,'#263362');hair.addColorStop(.58,'#37549a');hair.addColorStop(1,'#84b2df');
+    shape(ctx,'M-5 -21 Q32 -42 48 -16 C53 1 72 6 73 24 C76 47 99 52 91 82 Q90 93 84 100 Q88 90 79 83 C78 102 83 119 91 120 C81 129 67 117 69 110 Q66 119 74 134 Q59 131 58 115 Q52 127 40 120 Q47 117 45 108 L14 100Z',
+      hair,'#253264',1.15);
+    shape(ctx,'M39 -7 C43 23 82 28 81 58 C75 43 54 43 39 -7 M47 57 Q66 61 65 89 Q64 107 73 114 C56 108 68 81 47 57Z',
+      '#8ea9df73',null);
+    shape(ctx,'M34 1 C38 19 63 26 63 53 C63 80 84 88 76 111 M56 14 C82 32 75 45 87 57 Q90 60 93 69',
+      null,'#18255183',1.35);
+    shape(ctx,'M44 8 Q57 23 60 30 M63 68 Q66 80 74 85 Q79 89 76 106 M54 98 Q52 114 62 121',
+      null,'#a5cdf080',1.45);
+    ctx.restore();
+  }
 }
 
 function seat(viewer,t,breath,bounce,cues) {
   const ctx=viewer.ctx;
+  const {lift,sweep}=greeting(t,cues);
+  const blend=Math.min(1,(4-viewer.hug)/.5,viewer.hug/.6);
+  const hug=blend*blend*(3-2*blend)*(1-lift);
   const bob=breath*1.15-bounce*2.8;
+  const tilt=.142+.012*breath+.012*viewer.gazeX-.024*lift;
+  const chinX=1+breath*1.7+2*hug-3*lift, chinY=105+bob+4*hug;
+  seatShadow(ctx,-21,366,142,12,.48);
   seatedTail(ctx,t);
-  ctx.save();
-  // The torso pivots at the waistband. The face plane remains independent
-  // so eye tracking, blinks, speech visemes and cues stay live.
-  ctx.translate(-17,218);
-  ctx.rotate(-.041+.014*breath+.018*viewer.gazeX);
-  ctx.scale(.217,.202-bob/1100);ctx.translate(-529,-1090);
-  hair(viewer,t,hairClip);
-  ctx.save();
-  ctx.clip(bodice);
-  viewer.part('body');
-  ctx.restore();
-  viewer.part('neck_shadow');
-  viewer.part('inner_hair');
-  viewer.head(t,breath,-.55);
-  viewer.part('side_hair',5*Math.sin(t*2.1),breath*3);
-  ctx.restore();
+  // The head turns back toward the viewer. The hair hangs behind the
+  // shoulder while the far sleeve is foreshortened by the turn of the ribs.
+  transformed(ctx,chinX,chinY,.064+.013*breath,() => {
+    ctx.save();
+    ctx.scale(.222,.194); ctx.translate(-516,-544);
+    ctx.clip(outerLocks);
+    viewer.part('back_hair');
+    ctx.restore();
+    seatedLocks(viewer,t);
+    ctx.scale(.222,.194); ctx.translate(-516,-544);
+    ctx.save(); ctx.clip(outerLocks); viewer.part('side_hair',2*breath); ctx.restore();
+    viewer.headScale(); ctx.clip(crown); viewer.part('back_hair');
+  });
+  transformed(ctx,36,122+bob,-.085,() => {
+    ctx.scale(-.174,.205); ctx.translate(-277,-639);
+    ctx.clip(puff); viewer.part('body');
+  });
+  transformed(ctx,-6,218,tilt,() => {
+    ctx.scale(.194,.214-bob/1100);ctx.translate(-529,-1090);
+    ctx.clip(chest);
+    viewer.part('body');
+    viewer.part('neck_shadow');
+  });
+  transformed(ctx,chinX,chinY,-.075+.017*breath+.028*viewer.gazeX+.16*hug-.05*lift,() => {
+    ctx.scale(.219,.199);ctx.translate(-516,-544);
+    ctx.save(); viewer.headScale(); viewer.head(t,breath,.35); ctx.restore();
+    ctx.clip(frontLocks);
+    viewer.part('side_hair',3*breath,1.8*breath);
+  });
   seatDress(ctx,viewer.restArt,t);
-  seatArms(viewer,t,cues,bob);
+  seatShadow(ctx,45,247,46,8,.29*(1-hug));
+  seatArms(viewer,bob,lift,sweep,hug,t);
 }
 
 function lyingArms(viewer,t,cues,chinY) {
@@ -387,10 +463,12 @@ function lying(viewer,t,breath,bounce,cues) {
   ctx.save();
   ctx.translate(119,chin);
   ctx.rotate(.072+.012*Math.sin(t*1.33));
-  ctx.scale(.245,.241);ctx.translate(-516,-542);
+  if(viewer.mini) ctx.scale(.312,.31);
+  else ctx.scale(.245,.241);
+  ctx.translate(-516,-542);
   ctx.save();
   ctx.clip(crown);
-  viewer.part('back_hair',-viewer.gazeX*5);
+  viewer.part('back_hair',viewer.mini ? 0 : -viewer.gazeX*5);
   ctx.restore();
   viewer.head(t,breath,.38);
   ctx.save();
@@ -406,13 +484,11 @@ export function renderKujiraRest(viewer,t,cues) {
   const prone=pose==='lying';
   const line=prone?LYING_RATIO:SEAT_RATIO;
   const edge=prone?214:365;
-  const scale=Math.min(w/(prone?496:392), h*(line-.036)/edge, h*(.968-line)/(prone?68:157));
+  // Keep elbows and seat on the same ledge. Extra headroom is taken
+  // above the pivot, never by lowering the supporting points.
+  const above=edge+(viewer.mini ? (prone?43:33) : 0);
+  const scale=Math.min(w/(prone?496:392), h*(line-.036)/above, h*(.968-line)/(prone?68:157));
   const originX=w*.5-(prone?232:0)*scale, originY=h*line-edge*scale;
-  // Normalized coordinates follow both the CSS viewport and the monitor DPI.
-  viewer.headBounds = {
-    x: (originX+(prone?119:-21)*scale)/w, y: (originY+(prone?83:79)*scale)/h,
-    rx: (prone?74:68)*scale/w, ry: 72*scale/h,
-  };
   ctx.save();
   ctx.translate(originX,originY);
   ctx.scale(scale,scale);

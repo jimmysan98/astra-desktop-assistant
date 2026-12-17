@@ -3,6 +3,23 @@
 const ink = '#1d203e', gold = '#d6b299';
 import { shape, ramp, oval } from './illustration.mjs';
 
+// A tapered curl under each ear joins Mini's larger crown to the original
+// shoulder locks. These sit behind the collar even when the arm is raised.
+export function drawMiniLocks(ctx) {
+  for (const side of [-1,1]) {
+    ctx.save();
+    ctx.translate(516,0); ctx.scale(side,1);
+    shape(ctx,'M152 422 Q279 328 344 476 C371 538 413 545 414 608 Q403 579 371 571 C403 645 340 692 304 744 Q324 697 306 652 Q279 596 219 617 Q173 572 152 422Z',
+      ramp(ctx,195,403,['#1f274e','#324378','#52649e','#354881','#637db0']),'#26335e',3);
+    shape(ctx,'M286 449 C296 551 389 565 351 667 C354 606 284 573 286 449 M323 480 Q333 542 383 561 Q346 531 323 480Z',
+      '#8199d079',null);
+    shape(ctx,'M248 500 C269 571 349 597 325 689 M318 495 Q341 554 374 574 Q397 609 362 658',
+      null,'#1b2a5a9e',3);
+    shape(ctx,'M309 533 Q316 553 342 570 M360 596 Q383 625 356 659',null,'#99bfeb8f',4);
+    ctx.restore();
+  }
+}
+
 export function drawFluke(ctx, t, swing, seated) {
   ctx.save();
   ctx.translate(67, seated ? 521 : 556);

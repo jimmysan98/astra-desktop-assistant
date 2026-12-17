@@ -43,24 +43,26 @@ test('desktop avatars · motion, selection, interaction and cleanup', {skip:!exi
   await navigate('avatar/avatar.html');
   await until(() => evaluate('window.avatar?.isReady()'), 'desktop character');
   await evaluate("document.body.style.setProperty('background','#61779a','important')");
-  const entries = [['2.5d','kujira']];
+  const entries = [['2.5d','kujira'], ['2d','kujira']];
   if (existsSync('ui/avatar/assets/models/White_Haired_Girl.vrm')) entries.push(['3d','white-haired-girl']);
   for (const [kind, model] of entries) {
+    const label = kind === '2d' ? 'kujira-mini' : model;
     await evaluate('avatarController.loadModel(' + JSON.stringify({ kind, model, pose:'walking' }) + ')');
     assert.equal(await evaluate('avatarController._lastError'), null, model + ': ' + await evaluate('avatarController._lastError'));
     assert.equal(await evaluate('avatar.getViewer().pose'), 'walking');
+    assert.equal(await evaluate('avatar.getViewer().kind'), kind);
     await wait(400);
-    await shot(model + '-walking');
+    await shot(label + '-walking');
     await evaluate("avatar.setPose('sitting')");
     await wait(170);
     assert.equal(await evaluate('avatar.getViewer().pose'), 'sitting');
-    await shot(model + '-seated');
+    await shot(label + '-seated');
     // A local mock window behind the transparent scene, using the same seat
     // line as the native overlay. Never photograph the user's real desktop.
     await evaluate(`(() => {
       const frame = document.createElement('style');
       frame.id = 'qa-frame';
-      frame.textContent = "body {background:#c5cee9 !important} #app-container {width:360px; margin-left:303px} " +
+      frame.textContent = "body {background:#c5cee9 !important} " +
         "body:before {content:'';position:absolute;inset:64% 38px -40px 38px;background:linear-gradient(#e7ecfb 36px,#f7f9ff 36px 73px,#e7eaf5 73px 74px,#fff 74px);border-radius:12px 12px 0 0;box-shadow:0 6px 28px #12225938} " +
         "body:after {content:'‹  ›   ↻';font:20px Segoe UI;white-space:pre;position:absolute;top:calc(64% + 39px);left:56px;color:#7281a5} " +
         "#app-container:before {content:'−    □    ×';white-space:pre;position:absolute;top:calc(64% + 6px);right:0;color:#536487} " +
@@ -69,8 +71,14 @@ test('desktop avatars · motion, selection, interaction and cleanup', {skip:!exi
       document.body.style.removeProperty('background');
     })()`);
     await setViewport(720, 514);
+    await evaluate('avatarController.applyOverlayState({anchor:"window",pose:"sitting",viewport:[303/720,0,.5,1]})');
     await wait(230);
-    await shot(model + '-window');
+    assert.ok(await evaluate(`(() => {
+      const r=document.querySelector('#canvas-container').getBoundingClientRect();
+      return Math.abs(r.left-303)<1 && Math.abs(r.width-360)<1 && r.right<innerWidth;
+    })()`),'whole character viewport fits above the mock window');
+    await shot(label + '-window');
+    await evaluate('avatarController.applyOverlayState({anchor:"free",pose:"sitting",viewport:[0,0,1,1]})');
     await evaluate("document.getElementById('qa-frame').remove();document.body.style.setProperty('background','#61779a','important')");
     await setViewport(360, 514);
     assert.equal(await evaluate('document.querySelectorAll(".avatar-outfit").length'),0);
@@ -91,10 +99,10 @@ test('desktop avatars · motion, selection, interaction and cleanup', {skip:!exi
     if (kind !== '3d') {
       await evaluate("avatar.setPose('standing')");
       await wait(100);
-      await shot(model + '-full');
+      await shot(label + '-full');
       await evaluate("avatarController.interactions.react('Привет!','happy','wave')");
       await wait(340);
-      await shot(model + '-wave');
+      await shot(label + '-wave');
       assert.equal(await evaluate('avatar.getViewer().parts?.wave?.getAttribute("visibility") || "hidden"'), 'hidden');
     }
   }

@@ -1,9 +1,9 @@
 // Kujira artwork by 上善无形 and ZipZipPipe, texture layers by LivLiv.
 // Full-body adaptation under CC BY-NC-SA 4.0, see assets/characters/CREDITS.md.
 import { Portrait25DViewer } from './portrait25d_viewer.mjs';
-import { apronArt, drawFluke, drawStocking, skirtArt } from './kujira_costume.mjs';
+import { apronArt, drawFluke, drawMiniLocks, drawStocking, skirtArt } from './kujira_costume.mjs';
 import { drawHand } from './illustration.mjs';
-import { hairClip, loadRestArt, renderKujiraRest } from './kujira_rest.mjs';
+import { crown, hairClip, loadRestArt, renderKujiraRest } from './kujira_rest.mjs';
 import { footPath, TAU, validPose, WALK_HZ } from './locomotion.mjs';
 import { SEAT_RATIO, LYING_RATIO } from './avatar_motion.mjs';
 
@@ -12,6 +12,8 @@ const clamp = x => Math.max(0, Math.min(1, x));
 // The original body is one texture. Keep the puff sleeves with the bodice,
 // overlapping the two lower sleeves so the elbow stays closed when bent.
 const bodyClip = new Path2D('M382 375 L625 375 L634 556 L820 556 L821 770 L903 877 Q885 950 803 969 L707 950 L703 978 L678 1071 L682 1127 L389 1127 L389 1073 L368 991 L346 960 L228 968 Q162 930 143 879 L225 771 L212 565 L407 552Z');
+// Exclude the small islands originally hidden by the lowered forearms.
+const sideLocks = new Path2D('M0 375 H1024 V1250 H812 V897 H254 V1250 H0Z');
 const armClip = [
   new Path2D('M232 921 Q285 892 344 931 L342 967 L320 1066 L308 1120 L265 1213 L207 1360 L201 1480 L0 1480 L0 1374 L115 1228 L180 1096 L213 1044Z'),
   new Path2D('M715 933 Q752 890 814 921 L835 1033 L872 1114 L932 1242 L1024 1374 L1024 1480 L861 1480 L856 1367 L790 1216 L749 1120 L722 990Z'),
@@ -20,9 +22,11 @@ const armClip = [
 export class LivLivViewer extends Portrait25DViewer {
   async loadModel() {
     await super.loadModel();
-    this.surface.setAttribute('aria-label', 'Kujira · 2.5D');
+    this.mini = this.options.mini === true;
+    this.kind = this.mini ? '2d' : '2.5d';
+    this.surface.setAttribute('aria-label', this.mini ? 'Kujira · 2D · Мини' : 'Kujira · 2.5D');
     this.surface.classList.add('kujira');
-    this.vrm.meta = { name:'Kujira', title:'Kujira', kind:'2.5d' };
+    this.vrm.meta = { name:'Kujira', title:'Kujira', kind:this.kind };
     const response = await fetch(new URL('model.json', root));
     if (!response.ok) throw new Error('Не найдено описание Kujira.');
     const { layers } = await response.json();
@@ -80,6 +84,50 @@ export class LivLivViewer extends Portrait25DViewer {
     return ((x - b.x) / b.rx) ** 2 + ((y - b.y) / b.ry) ** 2 <= 1;
   }
 
+  // Both hair planes and the face attach to the same neck pivot. Mini has
+  // its own proportions, without enlarging the sleeves or moving the waist.
+  headScale() {
+    if (!this.mini) return;
+    const ctx = this.ctx;
+    ctx.translate(516,544);
+    if (this.pose === 'sitting') ctx.scale(1.27,1.27);
+    else ctx.scale(1.48,1.69);
+    ctx.translate(-516,-544);
+  }
+
+  backHair(sway) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(512,480); ctx.rotate(sway); ctx.translate(-512,-480);
+    // The long curls have cutouts matching the sleeves. Keep those on the
+    // body rig and enlarge only the crown, ears and headband in mini mode.
+    ctx.save();
+    ctx.clip(hairClip);
+    if (this.mini) {
+      ctx.beginPath(); ctx.rect(0,495,1024,825); ctx.clip();
+    }
+    this.part('back_hair',this.mini ? 0 : -this.gazeX * 8);
+    ctx.restore();
+    if (this.mini) {
+      drawMiniLocks(ctx);
+      this.headScale();
+      ctx.clip(crown);
+      this.part('back_hair');
+    }
+    ctx.restore();
+  }
+
+  portrait(t, breath, lean) {
+    this.ctx.save();
+    this.headScale();
+    this.head(t,breath,lean);
+    this.ctx.restore();
+    this.ctx.save();
+    this.ctx.clip(sideLocks);
+    this.part('side_hair',5*Math.sin(t*2.1) + lean*4,breath*2);
+    this.ctx.restore();
+  }
+
   part(name, dx = 0, dy = 0, path) {
     const l = this.layers.get(name);
     const image = this.textures.get(path || l.texture);
@@ -109,9 +157,19 @@ export class LivLivViewer extends Portrait25DViewer {
   head(t, breath, lean) {
     const ctx = this.ctx, w = this.weights;
     ctx.save();
-    ctx.translate(516 + this.gazeX * 15, 532 + 4 * breath - this.gazeY * 9);
+    // Mini tracks the pointer with the eyes, keeping the cutout flat.
+    ctx.translate(516 + (this.mini ? 0 : this.gazeX * 15), 532 + 4 * breath - (this.mini ? 0 : this.gazeY * 9));
     ctx.rotate(.02 * Math.sin(1.4 * t) - lean * .022 + this.gazeX * .036);
     ctx.translate(-516,-532);
+    // Map the actual animated head into normalized surface coordinates.
+    // The matrix already includes DPR, the current support and the walk bob.
+    const {a,b,c,d,e,f} = ctx.getTransform();
+    this.headBounds = {
+      x: (a*516 + c*314 + e) / this.surface.width,
+      y: (b*516 + d*314 + f) / this.surface.height,
+      rx: Math.hypot(a*270,c*264) / this.surface.width,
+      ry: Math.hypot(b*270,d*264) / this.surface.height,
+    };
     this.part('face');
     const mouth = clamp((w.aa || 0) + (w.ou || 0) + (w.oh || 0) + (w.ih || 0) + (w.ee || 0));
     const blink = w.blink ?? clamp(1 - Math.abs(t % 4.2 - 3.77) * 10);
@@ -129,7 +187,7 @@ export class LivLivViewer extends Portrait25DViewer {
       const frame = mouth < .07 ? 0 : mouth < .3 ? 1 : w.oh > .4 ? 3 : w.ee > .4 ? 4 : 2;
       this.part('mouth',0,0,mouthLayer.frames[frame]);
     }
-    this.part('front_hair', 2.6 * Math.sin(t * 2.1) + this.gazeX * 3, breath * 1.5);
+    this.part('front_hair', 2.6 * Math.sin(t * 2.1) + (this.mini ? 0 : this.gazeX * 3), breath * 1.5);
     ctx.restore();
   }
 
@@ -179,39 +237,41 @@ export class LivLivViewer extends Portrait25DViewer {
     ctx.imageSmoothingQuality = 'high';
     ctx.lineJoin = ctx.lineCap = 'round';
     if (this.pose === 'sitting' || this.pose === 'lying') return renderKujiraRest(this,t,cues);
-    const scale = Math.min(h * .935 / 1000, w / 665);
-    ctx.translate(w / 2 - 48 * scale, h * .97 - 1000 * scale); ctx.scale(scale,scale);
+    const mini = this.mini;
+    const height = mini ? 824 : 1000, waist = mini ? 455 : 390;
+    const scale = Math.min(h * .935 / height, w / (mini ? 748 : 665));
+    ctx.translate(w / 2 - (mini ? 8 : 48) * scale, h * .97 - height * scale); ctx.scale(scale,scale);
+    ctx.save();
+    if (mini) { ctx.translate(0,93); ctx.scale(.94,.81); }
     drawFluke(ctx,t,swing,false);
+    ctx.restore();
     for (let i = 0; i < 2; i++) {
       const side = i ? 1 : -1, stride = footPath(phase + i * .5);
       const reach = this.facing * stride.reach;
       const x = side * (walking ? 23 : 34);
-      drawStocking(ctx,x,720,x + reach * 93,955 - (walking ? stride.lift * 64 : 0),
+      drawStocking(ctx,x,mini ? 633 : 720,x + reach * (mini ? 78 : 93),
+        height - 45 - (walking ? stride.lift * (mini ? 45 : 64) : 0),
         walking ? this.direction : side, walking ? -this.facing * stride.toe * .33 : 0, i === 0);
     }
     ctx.save();
     ctx.translate(swing * 6, bob);
     ctx.save();
-    ctx.translate(0,389); ctx.rotate(-swing * .029);
+    ctx.translate(0,waist-1); ctx.rotate(-swing * .029);
+    if (mini) ctx.scale(.94,.62);
     ctx.drawImage(this.skirt,-242,-18,484,520);
     ctx.drawImage(this.apron,-125,-10,250,316);
     ctx.restore();
     // Anchor the waist, then animate the torso, hair and facial planes in
     // their original 1024×1536 model space. The legs stay on the floor.
-    ctx.translate(0,390); ctx.rotate(-swing * .012);
-    ctx.scale(.39, .357 + breath * .0016);
+    ctx.translate(0,waist); ctx.rotate(-swing * .012);
+    ctx.scale(mini ? .404 : .39, (mini ? .30 : .357) + breath * .0016);
     ctx.translate(-526,-1080);
-    ctx.save();
-    ctx.translate(512,480); ctx.rotate(.013 * Math.sin(t*1.84) + swing * .023); ctx.translate(-512,-480);
-    ctx.clip(hairClip);
-    this.part('back_hair',-this.gazeX * 8);
-    ctx.restore();
+    this.backHair(.013 * Math.sin(t*1.84) + swing * .023);
     ctx.save(); ctx.clip(bodyClip); this.part('body'); ctx.restore();
     this.part('neck_shadow');
     this.part('inner_hair');
     this.arms(swing,cues);
-    this.head(t,breath,swing);
-    this.part('side_hair',5*Math.sin(t*2.1) + swing*4,breath*2);
+    this.portrait(t,breath,swing);
     ctx.restore();
   }
 

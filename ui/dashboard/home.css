@@ -795,6 +795,18 @@
 
 .model-details { display: grid; gap: 10px; align-content: start; min-width: 0; }
 .model-details .settings-card-title { margin: 0; }
+.avatar-heading { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; }
+#avatar-format {
+  display:flex; flex-wrap:wrap; border:1px solid var(--border-divider); border-radius:11px;
+  background:var(--bg-obsidian); padding:3px; margin:0; min-width:0;
+}
+#avatar-format button {
+  color:var(--text-secondary); font:600 12px var(--font-sans); background:transparent; cursor:pointer;
+  min-height:27px; padding:4px 11px; border:0; border-radius:8px;
+}
+#avatar-format button:is(:hover,:focus-visible) { color:var(--text-primary); }
+#avatar-format button[aria-current=true] { background:var(--accent-cyan-dim); color:var(--accent-cyan); }
+#avatar-format:disabled button { cursor:progress; }
 .avatar-pickers {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
   gap: 8px; min-width: 0; margin: 0; border: 0; padding: 0;

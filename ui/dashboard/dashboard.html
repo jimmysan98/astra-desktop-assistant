@@ -437,7 +437,13 @@
             <div class="model-stage"><canvas id="model-preview-canvas" aria-label="Предпросмотр персонажа"></canvas></div>
           </div>
           <div class="model-details">
-            <h1 class="settings-card-title">Персонаж</h1>
+            <div class="avatar-heading">
+              <h1 class="settings-card-title">Персонаж</h1>
+              <fieldset id="avatar-format" aria-label="Формат Kujira" hidden disabled>
+                <button type="button" data-kind="2d">2D · Мини</button>
+                <button type="button" data-kind="2.5d">2.5D</button>
+              </fieldset>
+            </div>
             <fieldset class="avatar-pickers" id="avatar-model" aria-label="Выбор персонажа" disabled></fieldset>
             <p class="settings-card-desc" id="model-preview-status" role="status">Загрузка предпросмотра…</p>
             <p class="settings-card-desc" id="avatar-credit" hidden>Kujira · 上善无形, ZipZipPipe. Модель LivLiv. CC BY-NC-SA 4.0, только для некоммерческого использования.</p>

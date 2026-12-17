@@ -259,7 +259,7 @@ class AssistantServices:
                 # Compatibility for legacy callers using the removed drawing.
                 avatar, avatar_model = "2.5d", "kujira"
             if avatar not in KINDS:
-                raise ValueError("Выберите 2.5D или 3D.")
+                raise ValueError("Выберите 2D, 2.5D или 3D.")
             if avatar_model is None:
                 avatar_model = self.avatars.preferred(avatar)["model"]
             if avatar_model is not None and (avatar_model != self.avatar_model or avatar != self.avatar):

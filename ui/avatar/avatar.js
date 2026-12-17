@@ -10,7 +10,7 @@ import { anchorPose, isResting, poseForModel, seatInstead, validAnchor, validPos
 import { bindInteractions } from './interactions.mjs';
 
 const ANIMATED_BONES = ['head', 'neck', 'chest', 'spine'];
-const VALID_KINDS = new Set(['3d', '2.5d']);
+const VALID_KINDS = new Set(['3d', '2.5d', '2d']);
 const IDLE_FRAME_MS = 1000 / 15;
 const ACTIVE_FRAME_MS = 1000 / 60;
 const randomBlinkInterval = () => 3 + Math.random() * 3;

@@ -58,19 +58,18 @@ def capture_test_window(args, profile, window):
         label = ("-lying" if args.lying else "") + ("-taskbar" if args.taskbar else "")
     zoom = "-125" if args.zoom != 1 else ""
     filename = f"webview2-{args.page}{label}-{args.width}x{args.height}{zoom}.png"
-    if args.page == "chat":
-        observe("screenshot", *target, filename.replace("chat-", "providers-"))
+    if args.page == "chat" or args.mini or args.white:
         def click_button(selector, verify):
             window.evaluate_js("document.querySelector(%s).scrollIntoView({block:'center',behavior:'instant'}); true" %
                                json.dumps(selector))
             time.sleep(.25)
             label = window.evaluate_js("""(() => {
                 const element = document.querySelector(%s);
-                if (!element || element.disabled) return null;
+                if (!element || element.matches(':disabled')) return null;
                 const box = element.getBoundingClientRect();
                 const x = box.left + box.width / 2, y = box.top + box.height / 2;
                 if (!element.contains(document.elementFromPoint(x,y))) return null;
-                return element.textContent.trim();
+                return element.getAttribute('aria-label') || element.textContent.trim();
             })()""" % json.dumps(selector))
             if not label:
                 observe("screenshot", *target, "qa-button-" + filename)
@@ -79,25 +78,47 @@ def capture_test_window(args, profile, window):
             if len(entries) != 1:
                 raise RuntimeError(f"Не найден элемент {label}")
             observe("click", entries[0]["ref_id"])
-            for _ in range(40):
+            for _ in range(120):
                 if window.evaluate_js(verify):
                     print("agent-desktop click", selector, "ok", flush=True)
                     return
                 time.sleep(.05)
             raise RuntimeError(f"После нажатия состояние не изменилось {selector}")
 
+    if args.mini:
+        observe("screenshot", *target, filename)
+        for kind in ("2d", "2.5d", "2d"):
+            selector = f'#avatar-format [data-kind="{kind}"]'
+            title = "Kujira · 2D · Мини" if kind == "2d" else "Kujira · 2.5D"
+            click_button(selector, f"""!!document.querySelector('{selector}[aria-current=true]:enabled')
+                && document.querySelector('#model-preview-status').textContent === '{title}'
+                && document.querySelectorAll('.model-preview canvas.kujira').length === 1
+                && document.querySelector('.model-preview canvas.kujira').getAttribute('aria-label') === '{title}'""")
+        filename = filename.replace("model-", "model-mini-")
+    if args.white:
+        click_button('#avatar-model [data-model="white-haired-girl"]', """
+            !!document.querySelector('#avatar-model [data-model="white-haired-girl"][aria-pressed=true]:enabled')
+            && document.getElementById('avatar-format').hidden
+            && !document.querySelector('.model-preview canvas.kujira')""")
+        filename = filename.replace("model-", "model-white-")
+    if args.page == "chat":
+        observe("screenshot", *target, filename.replace("chat-", "providers-"))
         click_button("[data-provider=gemini]", "document.getElementById('pf-provider').value === 'gemini'")
         click_button("#pf-refresh", "document.querySelectorAll('#pf-catalog button').length === 2")
         click_button("#pf-catalog button:last-child", "document.getElementById('pf-model').value === 'demo-pro'")
         click_button("#pf-save", "document.getElementById('pf-status').textContent === 'Профиль сохранён'")
+    if args.mini or args.white:
+        time.sleep(.4)
     image = observe("screenshot", *target, filename)
     if not (args.capture_dir / filename).is_file():
         raise RuntimeError("Снимок окна не сохранён.")
-    print(f"{filename} · {image['width']}×{image['height']} px · {tree['ref_count']} элементов UIA")
+    print(f"{filename} / {image['width']}x{image['height']} px / {tree['ref_count']} UIA")
 
 
 class DemoBridge:
     def __init__(self, empty, long=False):
+        self._avatar = dict(kind="2.5d", model="kujira", label="Kujira")
+        self._selections = []
         self._commands = [] if empty else [
             dict(phrase="Пора за работу", action="say", target="Давай начнём с самого важного.", enabled=True),
             dict(phrase="Открой почту", action="url", target="https://example.org/mail", enabled=True),
@@ -109,7 +130,14 @@ class DemoBridge:
                                        target="Подготовить список дел.", enabled=bool(i % 3)) for i in range(12))
 
     def get_avatar(self):
-        return dict(kind="2.5d", model="kujira", label="Kujira", pose="sitting")
+        return dict(self._avatar, pose="sitting")
+
+    def set_avatar(self, kind, model):
+        item = next(it for it in self.get_avatar_library() if it["model"] == model)
+        assert kind == item["kind"] or (kind == "2d" and model == "kujira")
+        self._avatar = dict(item, kind=kind)
+        self._selections.append((kind, model))
+        return self._avatar
 
     def get_avatar_library(self):
         items = [dict(kind="2.5d", model="kujira", label="Kujira")]
@@ -194,11 +222,16 @@ def main():
     parser.add_argument("--inspector", action="store_true", help="Inspect a time range node")
     parser.add_argument("--taskbar", action="store_true", help="Use the simulated taskbar")
     parser.add_argument("--lying", action="store_true", help="Preview the prone pose for Kujira")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--mini", action="store_true", help="Switch Kujira's format through UI Automation")
+    formats.add_argument("--white", action="store_true", help="Select White_Haired_Girl through UI Automation")
     parser.add_argument("--zoom", type=float, default=1, choices=(1, 1.25))
     parser.add_argument("--empty", action="store_true")
     parser.add_argument("--timeout", type=int, default=900, help="Close this test window after N seconds")
     parser.add_argument("--capture-dir", type=Path, help="Use agent-desktop to verify, capture and close this demo")
     args = parser.parse_args()
+    if (args.mini or args.white) and (args.page != "model" or not args.capture_dir):
+        parser.error("--mini and --white require --page model and --capture-dir")
     os.environ["ASTRA_OFFLINE"] = "1"
     mimetypes.add_type("text/javascript", ".mjs")
     ui = Path(__file__).resolve().parents[1] / "ui"
@@ -209,7 +242,8 @@ def main():
         page = "flow_editor.html?flow=flow_work_mode" if args.page == "editor" else f"dashboard.html?tab={args.page}"
         url = f"http://127.0.0.1:{server.server_port}/dashboard/{page}"
         demo = ChatDemoBridge if args.page == "chat" else DemoBridge
-        window = webview.create_window(TITLE, url, js_api=demo(args.empty, args.long),
+        bridge = demo(args.empty, args.long)
+        window = webview.create_window(TITLE, url, js_api=bridge,
                                        width=args.width, height=args.height, min_size=(420, 420),
                                        focus=False, frameless=True, easy_drag=True, background_color="#13141b")
         done = Event()
@@ -282,6 +316,10 @@ def main():
                             raise TimeoutError("WebView2 не подтвердил изменение масштаба")
                     print("CSS", window.evaluate_js("[innerWidth,innerHeight,devicePixelRatio]"), flush=True)
                     capture_test_window(args, profile, window)
+                    if args.mini:
+                        assert bridge._selections == [(kind, "kujira") for kind in ("2d", "2.5d", "2d")]
+                    elif args.white:
+                        assert bridge._selections == [("3d", "white-haired-girl")]
                 else:
                     done.wait(args.timeout)
             except Exception as error:
