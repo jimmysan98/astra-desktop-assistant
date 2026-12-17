@@ -227,7 +227,9 @@ class PortableCore:
                 live = LiveVosk()
             import numpy as np
             import onnxruntime as ort
+            from .providers.speech_signal import SpeechSignal
 
+            levels = SpeechSignal()
             opts = ort.SessionOptions()
             opts.intra_op_num_threads = 1
             vad = ort.InferenceSession(model, sess_options=opts, providers=["CPUExecutionProvider"])
@@ -248,6 +250,7 @@ class PortableCore:
                     data = bytes(data)
                     if overflow:
                         self._echo_gate.reset_capture()
+                        levels = SpeechSignal()
                         if live:
                             live.reset()
                         pre.clear()
@@ -255,10 +258,13 @@ class PortableCore:
                         silence = 0
                         state.fill(0)
                         samples.fill(0)
+                    # Use the same input scale for VAD and the energy gate. Retain
+                    # raw PCM for the recognizer so retries never double the gain.
+                    detection = levels.block(data)
                     samples[0, :64] = samples[0, -64:]
-                    samples[0, 64:] = np.frombuffer(data, "<i2") / 32768.0
+                    samples[0, 64:] = np.frombuffer(detection, "<i2") / 32768.0
                     p, state = vad.run(None, {"input": samples, "state": state, "sr": rate})
-                    decision = self._echo_gate.observe(data, captured_at, float(p.item()))
+                    decision = self._echo_gate.observe(detection, captured_at, float(p.item()))
                     # Interrupts can be confirmed after speech has already started.
                     # Only cancel the epoch that actually supplied the reference.
                     if decision.interrupt and not self.wake_only and epoch and self.cancel_playback(epoch):

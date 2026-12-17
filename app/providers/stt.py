@@ -58,6 +58,9 @@ class SpeechRecognizer:
         if rate < 16000:
             pcm = _resample(pcm, rate)
             rate = 16000
+        if rate == 16000:
+            from .speech_signal import SpeechSignal
+            pcm = SpeechSignal().process(pcm)
         recognizer = KaldiRecognizer(self._vosk, rate)
         parts = []
         for offset in range(0, len(pcm), 8000):
@@ -87,8 +90,9 @@ class SpeechRecognizer:
 
         if rate != 16000:
             pcm = _resample(pcm, rate)
-        audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-        segments, _ = self._whisper.transcribe(audio, language="ru", beam_size=1,
+        from .speech_signal import SpeechSignal
+        audio = np.frombuffer(SpeechSignal().process(pcm), dtype="<i2").astype(np.float32) / 32768.0
+        segments, _ = self._whisper.transcribe(audio, language="ru", beam_size=3,
                                                condition_on_previous_text=False)
         return " ".join(s.text.strip() for s in segments if s.text.strip())
 

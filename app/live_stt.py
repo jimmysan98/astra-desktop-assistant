@@ -62,6 +62,7 @@ class LiveVosk:
                 raise RuntimeError("Cannot reuse incomplete transcript")
             if "decoder" not in state:
                 import vosk
+                from .providers.speech_signal import SpeechSignal
                 if hasattr(vosk, "SetLogLevel"):
                     vosk.SetLogLevel(-1)
                 if self.model is None:
@@ -74,9 +75,10 @@ class LiveVosk:
                             raise FileNotFoundError("Локальная модель Vosk не найдена.") from exc
                         raise
                 state["decoder"] = vosk.KaldiRecognizer(self.model, 16000)
+                state["signal"] = SpeechSignal()
             self._set_status("decoding")
             decoder = state["decoder"]
-            if data and decoder.AcceptWaveform(data):
+            if data and decoder.AcceptWaveform(state["signal"].process(data)):
                 state["parts"].append(json.loads(decoder.Result()).get("text", ""))
             if final:
                 state["parts"].append(json.loads(decoder.FinalResult()).get("text", ""))

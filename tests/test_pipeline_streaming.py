@@ -97,7 +97,8 @@ def test_epoch_cancel_interrupts_stream():
     p.core.cancel_playback.assert_called_once_with(5)
     assert events(p)[-1]["cancelled"] is True
 
-def test_silero_vad_to_vosk_with_recorded_pcm(monkeypatch):
+@pytest.mark.parametrize("quiet", [False, True])
+def test_silero_vad_to_vosk_with_recorded_pcm(monkeypatch, quiet):
     # Inject an input stream in memory. No capture or output device is opened.
     import io
     from astra_assistant.app import portable_core
@@ -112,7 +113,12 @@ def test_silero_vad_to_vosk_with_recorded_pcm(monkeypatch):
         async def audio():
             yield (RESOURCES_DIR / "voices/jarvis-remaster/ru/greet_day.mp3").read_bytes()
         pcm = b"".join([c.pcm async for c in _decode_mp3(audio())])
-        source = io.BytesIO(bytes(16000) + _resample(pcm, 24000) + bytes(24000))
+        samples = _resample(pcm, 24000)
+        if quiet:
+            import numpy as np
+            signal = np.frombuffer(samples, '<i2').astype(float)
+            samples = (signal * 30. / np.sqrt(np.mean(signal**2))).round().astype('<i2').tobytes()
+        source = io.BytesIO(bytes(16000) + samples + bytes(48000))
         core = portable_core.PortableCore()
         core._loop = asyncio.get_running_loop()
         segments = []
