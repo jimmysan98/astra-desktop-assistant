@@ -86,12 +86,8 @@ pub fn poll_hotkey_events_impl() -> Vec<i32> {
 }
 
 pub fn setup_tray_impl(title: &str, icon_path: Option<&str>) -> bool {
-    {
-        let lock = SYSTEM_CORE.lock();
-        if lock.is_none() {
-            drop(lock);
-            py.allow_threads(init_system_impl);
-        }
+    if !init_system_impl() {
+        return false;
     }
     let mut lock = SYSTEM_CORE.lock();
     if let Some(ref mut core) = *lock {
@@ -185,8 +181,8 @@ fn poll_hotkey_events() -> Vec<i32> {
 }
 
 #[pyfunction]
-fn setup_tray(title: String, icon_path: Option<String>) -> bool {
-    setup_tray_impl(&title, icon_path.as_deref())
+fn setup_tray(py: Python, title: String, icon_path: Option<String>) -> bool {
+    py.allow_threads(|| setup_tray_impl(&title, icon_path.as_deref()))
 }
 
 #[pyfunction]

@@ -64,6 +64,7 @@ class PortableCore:
     def __init__(self):
         self.microphone = ""
         self.live_vosk = False
+        self.set_speech_pause(1200)
         self.wake_only = False
         self._clients = {"dashboard": set(), "avatar": set()}
         self._epoch = self._seq = 0
@@ -211,6 +212,13 @@ class PortableCore:
                     stream.close()
             return epoch == self._epoch
 
+    def set_speech_pause(self, milliseconds):
+        if type(milliseconds) is not int or not 400 <= milliseconds <= 3000:
+            raise ValueError("Пауза в конце фразы от 400 до 3000 мс.")
+        # Silero classifies 512 samples at 16 kHz. Round upwards so that
+        # even the last partial window of an allowed pause is preserved.
+        self._end_frames = (milliseconds + 31) // 32
+
     def _capture(self, model, startup):
         live = None
         try:
@@ -275,7 +283,7 @@ class PortableCore:
                         rms = float(np.sqrt(np.mean(samples[0, 64:]**2)))
                         event = {"type": "mic.level", "level": min(1., rms*10), "speech": bool(speech)}
                         self._loop.call_soon_threadsafe(self._handler, event, b"")
-                    finished = bool(speech) and (silence >= 12 or len(speech) >= 640000)
+                    finished = bool(speech) and (silence >= self._end_frames or len(speech) >= 640000)
                     transcript = live.feed(speech, finished) if live else None
                     if finished:
                         meta = {"type": "speech", "vad_ms": (time.monotonic()-last)*1000}

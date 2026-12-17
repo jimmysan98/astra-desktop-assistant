@@ -252,6 +252,8 @@ class DesktopAPI:
                         raise ValueError("Не удалось открыть выбранное устройство.")
                     previous = r.services.thread_id
                     r.services.save(profile=p)
+                    if hasattr(r.core, "set_speech_pause"):
+                        r.core.set_speech_pause(p["pause_ms"])
                     if not r.native:
                         r.core.wake_only = p["wake_only"]
                     should_cancel = previous != r.services.thread_id or (changed and restart)

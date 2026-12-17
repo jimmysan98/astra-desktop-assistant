@@ -80,6 +80,10 @@ export async function initPreferences(api) {
         <label>Имя ассистента<input id="pf-wake_name" maxlength="40" placeholder="Астра" value="Астра"></label>
         <label><input id="pf-wake_only" type="checkbox"> Реагировать только на обращение по имени</label>
         <p id="pf-example"></p>
+        <label><span>Пауза в конце фразы · <output id="pf-pause-value" for="pf-pause_ms"></output></span>
+          <input type="range" id="pf-pause_ms" min="400" max="3000" step="100" value="1200">
+        </label>
+        <p>Если Астра отвечает до конца вопроса, увеличьте паузу. Для быстрых команд её можно сократить.</p>
         <label>Микрофон<select id="pf-microphone"><option value="">Устройство по умолчанию</option></select></label>
         <p id="pf-mic-device"></p>
         <div class="pref-mic-head">
@@ -428,6 +432,12 @@ export async function initPreferences(api) {
   if (offline) for (const id of ['provider','web','auto_city','brave','add-brave','weather']) el(id).disabled=true;
   el('volume').oninput = () => { el('gain').value = el('volume').value+'%'; };
   el('volume').oninput();
+  el('pause_ms').oninput = () => {
+    const seconds = (Number(el('pause_ms').value) / 1000).toFixed(1).replace('.', ',');
+    el('pause-value').value = seconds + ' с';
+    el('pause_ms').setAttribute('aria-valuetext', seconds + ' с');
+  };
+  el('pause_ms').oninput();
   switchModel();
   window.addEventListener('astra-thread', () => { api.new_conversation?.()?.catch?.(() => {}); });
   send('profile',profile);

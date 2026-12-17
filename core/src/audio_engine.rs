@@ -30,7 +30,17 @@ fn err(e: impl ToString) -> String {
 const RATE: usize = 16000;
 const PRE: usize = RATE * 3 / 10;
 const WINDOW: usize = 512;
-const END_WINDOWS: usize = 5;
+const DEFAULT_PAUSE_MS: u32 = 1200;
+const WINDOW_MS: u32 = (WINDOW * 1000 / RATE) as u32;
+static END_WINDOWS: AtomicU32 = AtomicU32::new(DEFAULT_PAUSE_MS.div_ceil(WINDOW_MS));
+
+pub fn set_speech_pause(milliseconds: u32) -> Result<()> {
+    if !(400..=3000).contains(&milliseconds) {
+        return Err("Speech pause must be between 400 and 3000 ms".into());
+    }
+    END_WINDOWS.store(milliseconds.div_ceil(WINDOW_MS), Relaxed);
+    Ok(())
+}
 const BLOCK: usize = 1920; // 10 ms at up to 192 kHz
 static LEVEL: AtomicU32 = AtomicU32::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -229,7 +239,7 @@ impl Segmenter {
             self.silence += 1;
         }
         self.speech.extend(x.iter().map(|&v| i16::from_sample(v)));
-        if self.silence >= END_WINDOWS || self.speech.len() >= RATE * 20 {
+        if self.silence >= END_WINDOWS.load(Relaxed) as usize || self.speech.len() >= RATE * 20 {
             let delay = self
                 .last_voice
                 .take()
@@ -666,16 +676,24 @@ mod tests {
     #[test]
     fn preroll_and_endpoint() {
         let mut s = Segmenter::default();
+        let windows = DEFAULT_PAUSE_MS.div_ceil(WINDOW_MS) as usize;
+        assert!(set_speech_pause(399).is_err());
+        assert!(set_speech_pause(3001).is_err());
+        assert_eq!(END_WINDOWS.load(Relaxed) as usize, windows);
         for _ in 0..20 {
             s.ingest(&[0.1; WINDOW], false);
         }
         assert_eq!(s.pre.len(), 4800);
         s.ingest(&[0.4; WINDOW], true);
-        for _ in 1..END_WINDOWS {
+        for _ in 1..windows {
+            assert!(s.ingest(&[0.; WINDOW], false).is_none());
+        }
+        assert!(s.ingest(&[0.4; WINDOW], true).is_none());
+        for _ in 1..windows {
             assert!(s.ingest(&[0.; WINDOW], false).is_none());
         }
         let (data, _) = s.ingest(&[0.; WINDOW], false).unwrap();
-        assert_eq!(data.len(), 2 * (4800 + WINDOW * (END_WINDOWS + 1)));
+        assert_eq!(data.len(), 2 * (4800 + WINDOW * (2 * windows + 1)));
     }
     #[test]
     fn downsample_counts() {

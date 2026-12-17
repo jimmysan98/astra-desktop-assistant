@@ -46,6 +46,8 @@ class Runtime:
         stt, tts = self.local, VoiceRouter(self.local, self.access)
         from .assistant_services import AssistantServices
         self.services = AssistantServices()
+        if hasattr(self.core, "set_speech_pause"):
+            self.core.set_speech_pause(self.services.profile["pause_ms"])
         if not self.native:
             self.core.microphone = self.services.profile["microphone"]
             self.core.wake_only = self.services.profile["wake_only"]

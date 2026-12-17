@@ -24,7 +24,7 @@ from .voice_access import VoiceAccess, offline
 
 PROVIDERS = ("openai", "deepseek", "openrouter", "xai", "anthropic", "gemini", "qwen")
 DEFAULT = dict(name="", wake_name="Астра", wake_only=False, city="", persona="", provider="none", model="", volume=100,
-               microphone="", memory=True, web=False, auto_city=False, mcp_url="", mcp_tools="", folder="")
+               microphone="", pause_ms=1200, memory=True, web=False, auto_city=False, mcp_url="", mcp_tools="", folder="")
 EXAMPLE = dict(phrase="хочу играть", action="steam", target="570", enabled=True)
 
 
@@ -225,6 +225,8 @@ class AssistantServices:
 
     @staticmethod
     def validate(profile, *, check_folder=True):
+        if isinstance(profile, dict) and "pause_ms" not in profile:
+            profile = {**profile, "pause_ms": DEFAULT["pause_ms"]}
         if not isinstance(profile, dict) or set(profile) != set(DEFAULT):
             raise ValueError("Неполные параметры профиля.")
         for name, default in DEFAULT.items():
@@ -235,6 +237,8 @@ class AssistantServices:
             raise ValueError("Имя ассистента должно содержать от одного до трёх слов, до 40 букв.")
         if not 0 <= profile["volume"] <= 100:
             raise ValueError("Громкость от 0 до 100.")
+        if not 400 <= profile["pause_ms"] <= 3000:
+            raise ValueError("Пауза в конце фразы от 0,4 до 3 секунд.")
         if profile["provider"] != "none" and (profile["provider"] not in PROVIDERS or not profile["model"].strip()):
             raise ValueError("Выберите провайдера и ID модели.")
         if profile["folder"] and not (local_path(profile["folder"]).is_dir() or not check_folder):

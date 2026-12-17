@@ -41,6 +41,10 @@ fn configure_capture(model: String, wake: Option<String>) -> PyResult<()> {
     audio::configure(model, wake).map_err(fail)
 }
 #[pyfunction]
+fn set_speech_pause(milliseconds: u32) -> PyResult<()> {
+    audio::set_speech_pause(milliseconds).map_err(fail)
+}
+#[pyfunction]
 fn audio_error() -> String {
     audio::error()
 }
@@ -132,6 +136,7 @@ pub fn register(m: &PyModule) -> PyResult<()> {
         publish,
         read_event,
         configure_capture,
+        set_speech_pause,
         audio_error,
         capture_running,
         begin_playback,
