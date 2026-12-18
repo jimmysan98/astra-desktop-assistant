@@ -1,4 +1,4 @@
-import { AvatarCues, LYING_RATIO, SEAT_RATIO } from '../avatar/avatar_motion.mjs';
+import { AvatarCues, LYING_RATIO, positionTaskbarSeat } from '../avatar/avatar_motion.mjs';
 import { LipsyncController } from '../avatar/lipsync.js';
 import { KUJIRA, KUJIRA_MINI, WHITE, characterState, loadCharacter, validateImageBuffer, validateVrmBuffer } from '../avatar/character.mjs';
 import { anchorPose, isResting, poseForModel, seatInstead, validAnchor, validPose } from '../avatar/locomotion.mjs';
@@ -55,8 +55,10 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     const anchor = detail.anchor || anchorSelect?.value;
     const onBar = seatInstead(detail.seat || anchor) === 'taskbar_sit';
     const next = !seated ? '' : onBar ? 'taskbar' : 'window';
+    const edge = positionTaskbarSeat(scene, customFile ? null : detail.model,
+      onBar && detail.pose === 'sitting' ? detail.seat_lift : 0);
+    scene.style.setProperty('--seat', (lying ? LYING_RATIO : edge) * 100 + '%');
     if (scene.dataset.seat !== next || scene.dataset.pose !== detail.pose) {
-      scene.style.setProperty('--seat', (lying ? LYING_RATIO : SEAT_RATIO) * 100 + '%');
       scene.dataset.pose = detail.pose;
       scene.dataset.seat = next;
       viewer?.resize();
@@ -195,7 +197,8 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     setFileNote();
     try {
       const next = { ...item, custom: item.model === 'white-haired-girl', pose: poseForModel(state.pose, item.model),
-        direction: state.direction, seat: item.model === 'kujira' ? state.seat : seatInstead(state.seat) };
+        direction: state.direction, seat_lift: state.seat_lift,
+        seat: item.model === 'kujira' ? state.seat : seatInstead(state.seat) };
       if (!await load(next)) return;
       const saved = await api?.set_avatar?.(next.kind, next.model);
       if (saved?.error) throw new Error(saved.error);
@@ -318,7 +321,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     }
     if (validPose(detail.pose)) {
       state = { ...state, pose: poseForModel(detail.pose, model), anchor: anchorSelect?.value,
-        seat: detail.seat, direction: detail.direction || state.direction };
+        seat: detail.seat, seat_lift: detail.seat_lift, direction: detail.direction || state.direction };
       showSeat(state);
       viewer?.setPose?.(state.pose);
       if (viewer) viewer.direction = state.direction || 1;

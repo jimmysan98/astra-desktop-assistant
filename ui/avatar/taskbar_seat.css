@@ -1,0 +1,29 @@
+/* Compact velvet seat. Its lower edge rests on the taskbar, even if the
+   available space below the hem is shorter than the character's legs. */
+.model-preview > .model-stage, .model-preview > .preview-ledge, .model-preview::before {
+  /* The dashboard's reduced-motion rule still creates one-frame transitions.
+     The surface, hem and taskbar must change position in the same frame. */
+  transition-property: none;
+}
+[data-perch] {
+  container-type: size;
+}
+[data-perch]::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(57%, 39cqh);
+  top: var(--perch-top);
+  height: var(--perch-height);
+  border-radius: 22% 24% 16% 16% / 46% 48% 32% 32%;
+  background:
+    radial-gradient(ellipse at 47% 0%, #080c29ef 4%, #11163599 36%, transparent 63%),
+    linear-gradient(90deg, #171e4599, transparent 18% 80%, #141a3c99),
+    linear-gradient(#7c90d1, #586ba4 39%, #39497f 56%, #d7b786 57% 60%, #38467e 62%, #273368 86%, #181e40);
+  box-shadow: inset 0 0 0 1px #b6c6f68c, inset 0 -2px 3px #1319368c;
+  pointer-events: none;
+}
+:is(#app-container, .model-preview) > :is(#canvas-container, .model-stage) {
+  top: var(--figure-offset, 0%);
+}

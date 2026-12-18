@@ -176,12 +176,17 @@ test('Kujira '+kind+' · moving feet, stable contact, head hit area and rest men
       for(let y=0;y<h;y++) for(let x=0;x<w;x++) if(data[(y*w+x)*4+3]>30) {
         top=Math.min(top,y); bottom=y; break;
       }
+      const box=document.getElementById('app-container'), perch=getComputedStyle(box,'::before');
       return {height:(bottom-top+1)*rect.height/h, foot:rect.top+(bottom+1)*rect.height/h,
-              perch:document.getElementById('app-container').hasAttribute('data-perch')};
+              contact:rect.top + rect.height*v.feetRatio + (parseFloat(perch.height)||0),
+              perch:box.hasAttribute('data-perch')};
     })()`);
   }
   const small = await taskbarFigure(133,0);
+  const medium = await taskbarFigure(167,12);
   const large = await taskbarFigure(333,72);
+  for (const size of [small,medium,large]) assert.ok(Math.abs(size.contact-552)<1,JSON.stringify(size));
+  assert.ok(!medium.perch && medium.height>small.height);
   assert.ok(Math.abs(large.height/small.height - 2.5)<.05, JSON.stringify({small,large}));
   assert.ok(large.foot>580 && large.foot<600 && large.perch && !small.perch, JSON.stringify(large));
   await shot(label+'-taskbar-250');

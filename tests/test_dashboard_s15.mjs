@@ -146,7 +146,7 @@ test('Notes · Markdown export honours the active tab, cancellation and local ed
 });
 
 test('Narrow windows · navigation, actions, time inspector and seat preview', options, async t => {
-  const { events, origin, evaluate:read, setViewport, navigate, click } = await dashboard(t,'flows');
+  const { events, origin, evaluate:read, setViewport, navigate, click, shot } = await dashboard(t,'flows');
   await read(`localStorage.setItem('qa-rows',JSON.stringify(Array.from({length:16},(_,i)=>({
     phrase:'Моя команда '+(i+1),action:'say',target:'Привет!',enabled:true
   }))))`);
@@ -166,7 +166,27 @@ test('Narrow windows · navigation, actions, time inspector and seat preview', o
     await read(`el('avatar-anchor').value='${anchor}';el('avatar-anchor').dispatchEvent(new Event('change'));true`);
     await until(() => read(`document.querySelector('.model-preview').dataset.seat==='${seat}'`),'seat '+anchor);
     if(seat) assert.ok(await read(`Math.abs(document.querySelector('.preview-ledge').offsetTop -
-      document.querySelector('.model-preview').clientHeight*.64)<1`));
+      document.querySelector('.model-preview').clientHeight*.64)<1`), 'seat at 64% for ' + anchor);
+    if (seat === 'taskbar') {
+      await read(`window.dispatchEvent(new CustomEvent('astra-overlay', {detail:{
+        anchor:'window',seat:'taskbar_sit',pose:'sitting',seat_lift:72/333,scale:100
+      }}))`);
+      const placement = await read(`(() => {
+        const box = document.querySelector('.model-preview'), rect = box.getBoundingClientRect();
+        const perch = getComputedStyle(box,'::before');
+        const bar = box.querySelector('.preview-ledge').getBoundingClientRect();
+        const top = rect.top + box.clientTop;
+        const stage = box.querySelector('.model-stage').getBoundingClientRect();
+        return {height:box.clientHeight,bar:bar.top-top,perch:parseFloat(perch.height),
+                offset:stage.top-top, stage:stage.height};
+      })()`);
+      const {height,bar,perch,offset,stage} = placement;
+      assert.ok(perch > 0 && Math.abs(bar - height*(.64+72/333)) < 1 &&
+        Math.abs(offset + .64*stage + perch - bar) < 1, JSON.stringify(placement));
+      await shot('taskbar-model-preview');
+    } else {
+      assert.ok(await read("!document.querySelector('.model-preview[data-perch]')"));
+    }
   }
   await navigate('dashboard/flow_editor.html?flow=flow_work_mode');
   await until(() => read('!!document.querySelector(".palette-item[data-node-key=time_range]")'), 'palette');

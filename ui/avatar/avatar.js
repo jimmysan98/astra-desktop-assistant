@@ -3,7 +3,7 @@ const MathUtils = {
   lerp: (a, b, t) => a + (b - a) * t,
 };
 import { AstraWebSocket, onPywebviewReady } from '../shared/ws_client.mjs';
-import { AvatarCues, screenPointToGaze, SEAT_RATIO } from './avatar_motion.mjs';
+import { AvatarCues, screenPointToGaze, positionTaskbarSeat } from './avatar_motion.mjs';
 import { LipsyncController } from './lipsync.js';
 import { characterState, KUJIRA, loadCharacter } from './character.mjs';
 import { anchorPose, isResting, poseForModel, seatInstead, validAnchor, validPose } from './locomotion.mjs';
@@ -186,23 +186,14 @@ class AvatarController {
   }
 
   positionSeat() {
-    const lift = this.pose === 'sitting' ? this.seatLift : 0;
-    // Move the entire pointer surface along with the art. Only its transparent
-    // margin may extend below the screen. Uploaded models have unknown bounds.
-    const margin = this.customFile ? 0 : this.viewer?.model === 'kujira' ? .12
-      : this.viewer?.model === 'white-haired-girl' ? .03 : 0;
-    const offset = Math.min(lift, margin);
-    this.canvas.parentElement.style.top = offset * 100 + '%';
-    this.container.style.setProperty('--perch-top', (SEAT_RATIO + offset) * 100 + '%');
-    this.container.style.setProperty('--perch-height', (lift - offset) * 100 + '%');
-    this.container.toggleAttribute('data-perch', lift > offset);
+    positionTaskbarSeat(this.container, this.customFile ? null : this.viewer?.model,
+      this.pose === 'sitting' ? this.seatLift : 0);
   }
 
   applyOverlayState(detail) {
     if (!detail || typeof detail !== 'object') return;
     if ('seat_lift' in detail || 'viewport' in detail || detail.pose && detail.pose !== 'sitting') {
-      this.seatLift = Number.isFinite(detail.seat_lift)
-        ? MathUtils.clamp(detail.seat_lift, 0, 1 - SEAT_RATIO) : 0;
+      this.seatLift = detail.seat_lift ?? 0;
       this.positionSeat();
     }
     if ('viewport' in detail || detail.pose && !isResting(detail.pose)) {
