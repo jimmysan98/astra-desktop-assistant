@@ -30,8 +30,10 @@ export function applyPose(vrm, sitting, fitted = false) {
       rotate('LowerLeg', (-1.63 + direction * .065) * right, 0, fitted ? -sideAxis * .022 : sideAxis * .088);
       rotate('Foot', .07 * right, -direction * .095, 0);
       rotate('UpperArm', .145 * right, 0, -sideAxis * 1.36);
-      rotate('LowerArm', 0, direction * (fitted ? 1.19 - .12*direction : 1.07), -sideAxis * (fitted ? .62 + direction*.07 : .43));
-      rotate('Hand', -right * (fitted ? 1.05 : 1.42), direction * .35, 0);
+      // Keep the fitted wrists apart and rest each palm on its own thigh.
+      rotate('LowerArm', 0, direction * (fitted ? 1.26 : 1.07), -sideAxis * (fitted ? .34 : .43));
+      rotate('Hand', -right * (fitted ? 1.13 : 1.42), direction * (fitted ? .11 : .35), 0);
+      if (fitted) rotate('ThumbMetacarpal', 0, -direction * .48, 0);
     } else {
       rotate('UpperLeg', 0, 0, 0);
       rotate('LowerLeg', 0, 0, 0);
@@ -39,6 +41,7 @@ export function applyPose(vrm, sitting, fitted = false) {
       rotate('UpperArm', 0, 0, -sideAxis * 1.31);
       rotate('LowerArm', 0, direction * 0.19, -sideAxis * 0.09);
       rotate('Hand', 0.33 * right, 0, 0);
+      if (fitted) rotate('ThumbMetacarpal', 0, 0, 0);
     }
   }
   captureArmRest(vrm);

@@ -37,6 +37,11 @@ def main(folder):
         avatar, dash = manager.create_windows(js_api=api)
     api.attach_windows(avatar, dash)
     rt = Runtime(None, lambda *_: None)
+    class TestDesktop:
+        def windows(self):
+            return [dict(id=1, title="Тестовое окно", app="demo.exe")]
+    rt.services.pc.driver_factory = TestDesktop
+    rt.pipeline.avatar_controls = True
     api._runtime = rt
     api._voices = rt.access = VoiceAccess(folder)
     rt.pipeline.tts.access = rt.access
@@ -82,8 +87,47 @@ def main(folder):
                     time.sleep(.15)
                 raise AssertionError(label)
 
+            dash.evaluate_js("""
+                document.querySelector('[data-tab=home]').click();
+                document.getElementById('composer-tools-toggle').click();
+                document.getElementById('chat-control-pc').click();
+                document.getElementById('chat-input-text').value += 'напечатай TEST_PRIVATE_PC';
+                document.getElementById('btn-send-chat').click();
+                true
+            """)
+            wait_for(dash, "document.getElementById('pc-review').open", "PC review")
+            assert dash.evaluate_js("document.getElementById('pc-window').selectedOptions[0].textContent.includes('demo.exe')")
+            assert dash.evaluate_js("!JSON.stringify(localStorage).includes('TEST_PRIVATE_PC')")
+            dash.evaluate_js("document.getElementById('pc-allow').click(); true")
+            assert dash.evaluate_js("document.getElementById('pc-review').open")
+            # The hidden dashboard can defer rendering bubbles. Check the actual
+            # terminal event and the redacted archive separately.
+            with patch.object(rt.pipeline, "emit", wraps=rt.pipeline.emit) as events:
+                dash.evaluate_js("document.getElementById('pc-deny').click(); true")
+                wait_for(dash, """!document.getElementById('pc-review').open &&
+                    JSON.stringify(localStorage).includes('Локальный просмотр завершён.')""",
+                         "PC review cancelled")
+                assert any(call.args == ("chat.done",) and "Управление у вас" in call.kwargs["text"]
+                           for call in events.call_args_list)
+            assert dash.evaluate_js("!JSON.stringify(localStorage).includes('TEST_PRIVATE_PC')")
+            print("WebView2 PC review, private input, synthetic approval rejection and cancellation OK", flush=True)
+
             wait_for(avatar, "window.avatar?.isReady()", "avatar initialization")
             print("Overlay", avatar.evaluate_js("avatar.getViewer().vrm.meta.title"), flush=True)
+            wait_for(avatar, "window.avatarController.stream.state === 'ready'", "avatar socket")
+            # Observe the actual bridge and both WebViews. Keep the test window hidden
+            # and inject only level events, without starting capture or audio playback.
+            with patch.object(manager, "show_window") as show:
+                avatar.evaluate_js("document.getElementById('avatar-pc-open').click(); true")
+                wait_for(dash, "document.getElementById('chat-input-text').value === 'ПК, '", "PC composer")
+                show.assert_called_once_with("dashboard")
+            assert not rt.core.capture_running()
+            rt.pipeline.emit("mic.state", running=True)
+            wait_for(avatar, "document.getElementById('avatar-pc').dataset.mode === 'listening'", "listening")
+            rt.pipeline.emit("mic.state", running=False)
+            wait_for(avatar, "document.getElementById('avatar-pc').dataset.mode === 'idle'", "idle")
+            assert not rt.core.capture_running()
+            print("WebView2 avatar PC button, composer and microphone state events OK", flush=True)
             # The real WebView/bridge writes only into this disposable profile.
             note = folder / "Идеи.md"
             with patch.object(dash, "create_file_dialog", return_value=(str(note),)) as picker:
@@ -110,7 +154,7 @@ def main(folder):
                 assert model in ("kujira", "white-haired-girl")
                 selector = f"#avatar-model [data-model={model}]"
                 dash.evaluate_js(f"document.querySelector('{selector}').click();true")
-                wait_for(dash, f"document.querySelector('{selector}').getAttribute('aria-pressed') === 'true'", model)
+                wait_for(dash, f"document.querySelector('{selector}').getAttribute('aria-current') === 'true'", model)
                 wait_for(avatar, f"avatar.isReady() && avatar.getViewer().model === '{model}'", model)
                 assert rt.services.avatar_model == model
                 print("Overlay and preview switched", model, flush=True)

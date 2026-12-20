@@ -8,6 +8,7 @@
   <link rel="icon" type="image/svg+xml" href="../assets/logo.svg">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./taskbar_seat.css">
+  <link rel="stylesheet" href="./pc_bar.css">
 
   <!-- ES Module Import Map for Three.js and @pixiv/three-vrm -->
   <script type="importmap">
@@ -47,6 +48,30 @@
       <div class="spinner"></div>
       <div class="loading-text">Загружаю персонажа…</div>
     </div>
+  </div>
+
+  <div id="avatar-pc" role="group" aria-label="Управление ПК через Астру" hidden>
+    <button id="avatar-pc-open" type="button" aria-label="Открыть управление ПК в чате">
+      <img alt="" src="../assets/astra-v2.png" width="26" height="26">
+      <span>Управление ПК</span>
+      <svg id="avatar-pc-wave" aria-hidden="true" viewBox="0 0 124 24" preserveAspectRatio="none">
+        <defs><linearGradient id="voice-light">
+          <stop stop-color="#93c8ff" stop-opacity=".25"/>
+          <stop offset=".46" stop-color="#f3faff"/>
+          <stop offset="1" stop-color="#b2caff" stop-opacity=".28"/>
+        </linearGradient></defs>
+        <path d="M1 12 H123" stroke="url(#voice-light)" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+    </button>
+    <button id="avatar-pc-mic" type="button" title="Включить микрофон" aria-label="Включить микрофон">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/>
+        <path d="M5 10.5v1a7 7 0 0 0 14 0v-1M12 18.5v3M9 21.5h6"/>
+      </svg>
+    </button>
+    <button id="avatar-pc-hide" type="button" title="Свернуть панель" aria-label="Свернуть панель">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 5l6 6M11 5l-6 6"/></svg>
+    </button>
   </div>
 
   <!-- The native host is taller than a docked character. Keep actions legible there. -->

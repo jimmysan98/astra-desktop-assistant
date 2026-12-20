@@ -15,19 +15,19 @@
   <link rel="icon" type="image/x-icon" href="../assets/astra.ico">
   <title>Редактор сценариев · Астра</title>
   <link rel="stylesheet" href="flow_editor.css">
-  <script type="module" src="flow_editor.js?v=2"></script>
+  <script type="module" src="flow_editor.js?v=3"></script>
 </head>
 <body class="flow-app-shell">
-  <header class="flow-top-toolbar">
-    <div class="flow-identity">
+  <header class="flow-top-toolbar pywebview-drag-region">
+    <div class="flow-identity pywebview-drag-region">
       <a class="flow-back" href="dashboard.html?tab=workshop"><span data-flow-icon="back"></span>Мастерская</a>
-      <div class="flow-name">
+      <div class="flow-name pywebview-drag-region">
         <label class="sr-only" for="flow-name-input">Название сценария</label>
         <input class="flow-input" type="text" id="flow-name-input" maxlength="90" placeholder="Название сценария" autocomplete="off">
-        <span id="flow-save-state" class="flow-save-state" role="status">Черновик</span>
+        <span id="flow-save-state" class="flow-save-state pywebview-drag-region" role="status">Черновик</span>
       </div>
     </div>
-    <div class="flow-header-actions" aria-label="Действия со сценарием">
+    <div class="flow-header-actions pywebview-drag-region" aria-label="Действия со сценарием">
       <button class="flow-button" id="btn-open-import" type="button"><span data-flow-icon="import"></span>Импорт</button>
       <button class="flow-button" id="btn-open-export" type="button"><span data-flow-icon="export"></span>Экспорт</button>
       <button class="flow-button flow-button-test" id="btn-run-flow" type="button"><span data-flow-icon="flask"></span>Симуляция</button>

@@ -4,35 +4,61 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import shutil
+
+from .dialogue_memory import LocalReply
 
 
 _PROGRAMS = {
     "блокнот": "notepad.exe", "калькулятор": "calc.exe",
-    "paint": "mspaint.exe",
+    "paint": "mspaint.exe", "диспетчер задач": "taskmgr.exe",
+    "панель управления": "control.exe",
 }
-_FOLDERS = {"проводник": "", "загрузки": "Downloads", "документы": "Documents"}
+_FOLDERS = {
+    "проводник": "", "загрузки": "Downloads", "документы": "Documents",
+    "рабочий стол": "Desktop", "изображения": "Pictures", "музыку": "Music", "видео": "Videos",
+}
+_PROTOCOLS = {
+    "параметры windows": "ms-settings:", "настройки звука": "ms-settings:sound",
+    "микшер громкости": "ms-settings:apps-volume", "настройки экрана": "ms-settings:display",
+    "настройки bluetooth": "ms-settings:bluetooth", "настройки wi-fi": "ms-settings:network-wifi",
+    "настройки принтеров": "ms-settings:printers", "ножницы": "ms-screenclip:",
+}
 _TITLES = {
     "браузер": "браузер", "браузер по умолчанию": "браузер",
     "проводник": "Проводник", "папку загрузок": "загрузки",
     "загрузки": "загрузки", "документы": "документы", "блокнот": "Блокнот",
     "калькулятор": "калькулятор", "пейнт": "Paint", "paint": "Paint",
     "параметры windows": "параметры Windows", "настройки виндовс": "параметры Windows",
+    "настройки windows": "параметры Windows", "настройки вай фай": "настройки Wi-Fi",
+    "настройки wifi": "настройки Wi-Fi", "настройки wi-fi": "настройки Wi-Fi",
+    "настройки блютуз": "настройки Bluetooth", "настройки bluetooth": "настройки Bluetooth",
+    "папку музыка": "музыку", "папку видео": "видео", "папку изображения": "изображения",
+    "папку документы": "документы",
 }
 _OPEN = re.compile(
     r"(?:(?:пожалуйста|пж)[, ]+)?"
     r"(?:(?:ты )?(?:можешь|можно|сможешь)[, ]+(?:(?:мне|пожалуйста)[, ]+){0,2}"
     r"(?:открыть|запустить)|открой|включи|запусти)"
-    r"[, ]+(?:(?:мне|пожалуйста)[, ]+){0,2}([а-яa-z ]+?)(?:[, ]+пожалуйста)?"
+    r"[, ]+(?:(?:мне|пожалуйста)[, ]+){0,2}([а-яa-z -]+?)(?:[, ]+пожалуйста)?"
 )
 
 
 def desktop_command(phrase: str) -> dict | None:
     # Do not interpret arbitrary paths, extra words or command-line arguments.
     line = " ".join(phrase.casefold().strip(" .!?").split())
-    match = _OPEN.fullmatch(line)
-    if not match or match[1] not in _TITLES:
-        return None
-    title = _TITLES[match[1]]
+    if line in {"выдели область экрана", "сделай снимок области экрана"}:
+        title = "ножницы"
+    else:
+        match = _OPEN.fullmatch(line)
+        if not match:
+            return None
+        title = _TITLES.get(match[1], match[1])
+        if title in ("музыку", "видео") and "включи" in line.split():
+            return None
+        if (title != "браузер" and title.lower() not in _PROGRAMS
+                and title.lower() not in _FOLDERS and title.lower() not in _PROTOCOLS):
+            return None
     return dict(phrase=phrase, action="desktop", target=title.lower(), enabled=True,
                 reply=f"Сейчас открою {title}.")
 
@@ -45,8 +71,8 @@ def open_desktop(target: str) -> str:
         path = Path.home() / _FOLDERS[target]
     elif target in _PROGRAMS:
         path = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / _PROGRAMS[target]
-    elif target == "параметры windows":
-        os.startfile("ms-settings:")
+    elif target in _PROTOCOLS:
+        os.startfile(_PROTOCOLS[target])
         return "Готово."
     else:
         raise ValueError("Неизвестная команда рабочего стола.")
@@ -56,17 +82,43 @@ def open_desktop(target: str) -> str:
     return "Готово."
 
 
+def pc_status(line, core):
+    """Read local status in the pipeline's worker, without invoking a shell."""
+    if line in {"какая громкость", "какая сейчас громкость", "уровень громкости"}:
+        muted = " Звук отключён." if core.get_mute() else ""
+        return LocalReply(f"Громкость {core.get_volume():.0f}%.{muted}")
+    if line in {"загрузка пк", "покажи нагрузку", "как загружен компьютер", "состояние компьютера",
+                "какая загрузка процессора", "сколько свободно оперативной памяти"}:
+        import psutil
+        cpu = psutil.cpu_percent(interval=0.15)
+        ram = psutil.virtual_memory()
+        return LocalReply(f"Процессор загружен на {cpu:.0f}%. "
+                          f"Свободно {ram.available / 2**30:.1f} из {ram.total / 2**30:.1f} ГБ оперативной памяти.")
+    disk = re.fullmatch(r"сколько (?:свободного места|места|места осталось|свободно места|свободно) "
+                        r"на диске(?: ([a-zс]|си|ди):?)?", line)
+    if disk:
+        letter = disk[1] or Path(os.getenv("SystemRoot", r"C:\Windows")).drive[:1].lower() or "c"
+        letter = {"с": "c", "си": "c", "ди": "d"}.get(letter, letter).upper()
+        try:
+            usage = shutil.disk_usage(letter + ":\\")
+        except OSError:
+            return f"Диск {letter} недоступен."
+        return LocalReply(f"На диске {letter} свободно {usage.free / 2**30:.1f} из {usage.total / 2**30:.1f} ГБ.")
+    return None
+
+
 _LOCAL_QUERY = re.compile(
     r"(?:^|\s)(?:файл(?:а|у|ы|ов|е|ах|ами)?|папк(?:а|и|у|е|ах|ами)|папок|"
     r"документ(?:а|у|ы|ов|е|ах|ами)?|у меня|на (?:диске|компьютере|пк|рабочем столе)|"
+    r"(?:в|по) (?:истории|памяти|(?:моих )?чатах|(?:моим )?чатам)|"
     r"в (?:моих )?(?:загрузках|скачанных|изображениях|документах))\b"
     r"|[a-z]:[\\/]|\\\\", re.I,
 )
 _SEARCH = re.compile(
     r"(?:пожалуйста[, ]+)?"
     r"(?:(?:ты )?(?:можешь|можно|сможешь)[, ]+(?:(?:мне|пожалуйста)[, ]+){0,2}(?:найти|поискать)|"
-    r"найди|поищи|погугли|загугли|посмотри в интернете|поиск в интернете|узнай в интернете|найти информацию)"
-    r"(?:[, ]+(?P<query>.+))?", re.I,
+    r"найди|поищи|ищи|погугли|загугли|посмотри в интернете|(?:выполни )?поиск|узнай в интернете|найти информацию)"
+    r"(?:[,: ]+(?P<query>.+))?", re.I,
 )
 _PREFIX = re.compile(
     r"^(?:(?:пожалуйста|мне|для меня|в интернете|в сети|в гугле|в браузере|"

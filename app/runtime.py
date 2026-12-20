@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import Future
+from contextlib import nullcontext, suppress
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ from .pipeline import Pipeline
 from .providers.memory import SQLiteMemory
 
 log = logging.getLogger("astra.runtime")
+_PC_STATE_INIT_LOCK = threading.Lock()
 
 
 class Runtime:
@@ -66,6 +68,8 @@ class Runtime:
         self._closing = threading.Event()
         self._listening_generation = 0
         self._recognition = None
+        self._speech_turn = None
+        self._pc_stop_state = self._new_pc_state()
         self.thread = threading.Thread(name="Astra streaming", daemon=True, target=self._worker)
 
     def start(self):
@@ -139,9 +143,12 @@ class Runtime:
             self.loop.create_task(asyncio.to_thread(self.core.release_output, self.epoch))
 
     def _cancel(self):
+        self.services.pc.stop()
         if self.epoch is not None:
             self.core.cancel_playback(self.epoch)
         if self.turn and not self.turn.done() and not self.turn.cancelling():
+            # The next request can reach history lookup before the old task finishes closing.
+            self.pipeline.remember_interrupted(self.epoch)
             self.turn.cancel()
 
     def revoke_voice(self, provider):
@@ -150,10 +157,87 @@ class Runtime:
                 self._cancel()
         self.loop.call_soon_threadsafe(stop_if_active)
 
+    @staticmethod
+    def _new_pc_state():
+        return {"lock": threading.Lock(), "seq": 0, "queued": {}, "pending": {}, "starting": {}}
+
+    def _pc_state(self):
+        state = getattr(self, "_pc_stop_state", None)
+        if state is None:
+            with _PC_STATE_INIT_LOCK:
+                state = getattr(self, "_pc_stop_state", None)
+                if state is None:
+                    state = self._new_pc_state()
+                    self._pc_stop_state = state
+        return state
+
+    def _is_pc_message(self, kind, text, files=()):
+        if kind not in {"chat.send", "speech"} or files or not isinstance(text, str) or not text.strip():
+            return False
+        services = getattr(self, "services", None)
+        if not services or not hasattr(services, "addressed") or not hasattr(services, "pc_query"):
+            return False
+        lock = getattr(services, "lock", None)
+        with (lock if lock is not None else nullcontext()):
+            _, line = services.addressed(text)
+            return services.pc_query(line) is not None
+
+    def _pc_stop_seq(self):
+        state = self._pc_state()
+        with state["lock"]:
+            return state["seq"]
+
+    def _pc_stop_cancelled(self, seq):
+        state = self._pc_state()
+        with state["lock"]:
+            return seq < state["seq"]
+
+    def _cancel_pc_tasks(self, tasks):
+        loop = getattr(self, "loop", None)
+        if not tasks or loop is None or loop.is_closed():
+            return
+
+        def cancel_all():
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            cancel_all()
+        else:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(cancel_all)
+
+    def stop_pc(self):
+        """Explicit user Stop: halt active PC work and revoke accepted queued PC turns."""
+        state = self._pc_state()
+        with state["lock"]:
+            state["seq"] += 1
+            stop_seq = state["seq"]
+            queued = [tid for tid, qseq in state["queued"].items() if qseq < stop_seq]
+            for tid in queued:
+                state["queued"].pop(tid, None)
+            pending = [task for task, pseq in state["pending"].items() if pseq < stop_seq]
+            for task in pending:
+                state["pending"].pop(task, None)
+            starting = [tid for tid, sseq in state["starting"].items() if sseq < stop_seq]
+            for tid in starting:
+                state["starting"].pop(tid, None)
+        stopped = bool(self.services.pc.stop())
+        if pending:
+            self._cancel_pc_tasks(pending)
+        return bool(stopped or queued or pending or starting)
+
     def _accepting_turns(self):
-        return (not self._closing.is_set() and self.started.done()
-                and not self.started.cancelled() and self.started.exception() is None
-                and not self.loop.is_closed())
+        started = getattr(self, "started", None)
+        loop = getattr(self, "loop", None)
+        return (not self._closing.is_set()
+                and (started is None or (started.done() and not started.cancelled() and started.exception() is None))
+                and loop is not None and not loop.is_closed())
 
     def _cancel_dialogue(self):
         if self._recognition and not self._recognition.done():
@@ -161,6 +245,8 @@ class Runtime:
         self._cancel()
 
     def cancel_dialogue(self):
+        # Revoke any active PC review and queued PC commands synchronously before loop teardown.
+        self.stop_pc()
         # Resolve the current turn on the loop, behind any already queued submit().
         if self._accepting_turns():
             try:
@@ -171,6 +257,9 @@ class Runtime:
 
     async def _recognize_address(self, msg, pcm, generation):
         thread_id = msg.get("thread_id", self.services.thread_id)
+        if (generation != self._listening_generation or not self.core.capture_running()
+                or thread_id != self.services.thread_id):
+            return
         started = perf_counter()
         self.pipeline.emit("mic.state", running=True, message="Распознаю речь…")
         try:
@@ -190,24 +279,33 @@ class Runtime:
                 return
             self.pipeline.emit("mic.state", running=True, message="Слушаю")
             self.handle({"type": "speech", "text": text, "thread_id": thread_id, "vad_ms": msg.get("vad_ms"),
-                         "stt_ms": round((perf_counter() - started)*1000, 3)}, b"")
+                         "stt_ms": round((perf_counter() - started)*1000, 3),
+                         "pc_stop_seq": msg.get("pc_stop_seq", self._pc_stop_seq())}, b"")
         except Exception:
-            if generation == self._listening_generation:
+            if generation == self._listening_generation and self.core.capture_running():
                 self.pipeline.emit("mic.state", running=True, message="Не удалось распознать речь")
 
     def handle(self, msg, pcm):
         if self.exit.is_set() or self._closing.is_set():
+            tid = msg.get("id")
+            if tid:
+                state = self._pc_state()
+                with state["lock"]:
+                    state["queued"].pop(tid, None)
             return
         kind = msg["type"]
         if kind in {"tray", "hotkey"}:
             self.loop.run_in_executor(None, self.on_system_event, kind)
         elif kind == "speech.start":
+            self.stop_pc()
             self._prime_mic()
         elif kind == "mic.level":
             if not self.core.capture_running():
                 return
             self.pipeline.emit("mic.level", level=msg["level"], speech=msg["speech"])
         elif kind == "audio.error":
+            self._listening_generation += 1
+            self._stop_listening(self._speech_turn)
             self.pipeline.emit("mic.state", message="Микрофон отключён", running=False)
             self.pipeline.emit("warning", message=msg["message"])
         elif kind == "turn.cancel":
@@ -217,24 +315,45 @@ class Runtime:
             if self.epoch == msg.get("epoch") and not self.services.profile["wake_only"]:
                 self._cancel()
         elif kind in {"chat.send", "speech", "speak"}:
+            turn_id = msg.get("id") or uuid.uuid4().hex
+            state = self._pc_state()
+            with state["lock"]:
+                current_pc_seq = state["seq"]
             if kind == "speech" and not self.core.capture_running():
+                with state["lock"]:
+                    state["queued"].pop(turn_id, None)
                 return
             thread_id = msg.get("thread_id", self.services.thread_id)
-            turn_id = msg.get("id") or uuid.uuid4().hex
             speak_only = kind == "speak"
+            files = msg.get("files") if kind == "chat.send" and msg.get("files") else ()
+            text = msg.get("text", "")
+            is_pc = self._is_pc_message(kind, text, files)
+            pc_stop_seq = msg.get("pc_stop_seq", current_pc_seq)
+            done_emitted = False
 
             def cancelled_before_start():
+                nonlocal done_emitted
+                if done_emitted:
+                    return
+                done_emitted = True
                 self.pipeline.emit("voice.done" if speak_only else "chat.done",
                                    id=turn_id, text="", cancelled=True)
 
             if thread_id != self.services.thread_id:
+                with state["lock"]:
+                    state["queued"].pop(turn_id, None)
+                cancelled_before_start()
+                return
+            if is_pc and pc_stop_seq < current_pc_seq:
+                with state["lock"]:
+                    state["queued"].pop(turn_id, None)
                 cancelled_before_start()
                 return
             if self._recognition and not self._recognition.done() and self._recognition is not asyncio.current_task():
                 self._recognition.cancel()
             if kind == "speech" and pcm and self.services.profile["wake_only"]:
                 self._recognition = self.loop.create_task(self._recognize_address(
-                    {**msg, "thread_id": thread_id}, pcm, self._listening_generation))
+                    {**msg, "thread_id": thread_id, "pc_stop_seq": pc_stop_seq}, pcm, self._listening_generation))
                 self.tasks.add(self._recognition)
                 self._recognition.add_done_callback(self._turn_finished)
                 return
@@ -242,45 +361,111 @@ class Runtime:
                 self._output_idle.cancel()
                 self._output_idle = None
             self._cancel()
+            current = asyncio.current_task()
+            previous = tuple(
+                task for task in self.tasks
+                if task is not self._recognition and task is not current and not task.done()
+            )
             self.turn_id = turn_id
             self.epoch = epoch = self.core.begin_playback()
             self.active_voice = voice = msg.get("voice") or self.access.effective(config.voice_id)
             started = False
+            speech_gen = self._listening_generation if kind == "speech" else None
 
             async def run_turn():
                 nonlocal started
-                started = True
-                return await self.pipeline.run(
-                    turn_id, epoch, text=msg.get("text", ""), pcm=pcm, thread_id=thread_id,
-                    transcript=msg.get("transcript") if kind == "speech" else None,
-                    recognized_ms=msg.get("stt_ms", 0) if kind == "speech" and not pcm else None,
-                    vad_ms=msg.get("vad_ms"), mode=msg.get("mode", config.mode),
-                    voice=voice, speak_only=speak_only,
-                    launch=msg.get("launch") if speak_only else None,
-                )
+                me = asyncio.current_task()
+                try:
+                    for prev in previous:
+                        if not prev.done():
+                            try:
+                                await asyncio.shield(prev)
+                            except BaseException:
+                                if me.cancelling():
+                                    raise
+                    if thread_id != self.services.thread_id:
+                        cancelled_before_start()
+                        return None
+                    if speech_gen is not None and (
+                            speech_gen != self._listening_generation or not self.core.capture_running()):
+                        return None
+                    with state["lock"]:
+                        state["pending"].pop(me, None)
+                        if is_pc and pc_stop_seq < state["seq"]:
+                            pc_revoked = True
+                        else:
+                            pc_revoked = False
+                            if is_pc:
+                                state["starting"][turn_id] = pc_stop_seq
+                    if pc_revoked:
+                        cancelled_before_start()
+                        return None
+                    started = True
+                    return await self.pipeline.run(
+                        turn_id, epoch, text=text, pcm=pcm, thread_id=thread_id,
+                        transcript=msg.get("transcript") if kind == "speech" else None,
+                        recognized_ms=msg.get("stt_ms", 0) if kind == "speech" and not pcm else None,
+                        vad_ms=msg.get("vad_ms"), mode=msg.get("mode", config.mode),
+                        voice=voice, speak_only=speak_only,
+                        launch=msg.get("launch") if speak_only else None,
+                        pc_cancelled=lambda: self._pc_stop_cancelled(pc_stop_seq),
+                        **({"files": files} if files else {}),
+                    )
+                finally:
+                    with state["lock"]:
+                        state["pending"].pop(me, None)
+                        state["starting"].pop(turn_id, None)
 
             def finished(task):
+                with state["lock"]:
+                    state["pending"].pop(task, None)
+                    state["starting"].pop(turn_id, None)
                 self._turn_finished(task)
                 # A task cancelled before its first step cannot run Pipeline's
                 # CancelledError handler. The UI still needs one terminal event.
                 if task.cancelled() and not started:
                     cancelled_before_start()
 
-            self.turn = asyncio.create_task(run_turn())
-            self.tasks.add(self.turn)
-            self.turn.add_done_callback(finished)
+            task = asyncio.create_task(run_turn())
+            with state["lock"]:
+                state["queued"].pop(turn_id, None)
+                if is_pc:
+                    if pc_stop_seq < state["seq"]:
+                        task.cancel()
+                    else:
+                        state["pending"][task] = pc_stop_seq
+            self.turn = task
+            self._speech_turn = task if kind == "speech" else None
+            self.tasks.add(task)
+            task.add_done_callback(finished)
 
-    def submit(self, text, voice=None, *, speak_only=False, launch=None):
+    def submit(self, text, voice=None, *, speak_only=False, launch=None, files=(), turn_id=None, mode=None):
         if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > 8192:
             raise ValueError("Expected 1..8192 UTF-8 bytes")
         if not self._accepting_turns():
             raise RuntimeError("Ядро не запущено или остановлено.")
-        turn_id = uuid.uuid4().hex
-        msg = {"type": "speak" if speak_only else "chat.send", "text": text,
+        turn_id = turn_id or uuid.uuid4().hex
+        kind = "speak" if speak_only else "chat.send"
+        msg = {"type": kind, "text": text,
                "voice": voice, "id": turn_id, "thread_id": self.services.thread_id}
+        if files:
+            msg.update(files=files, mode=mode)
         if launch is not None:
             msg["launch"] = launch
-        self.loop.call_soon_threadsafe(self.handle, msg, b"")
+        is_pc = self._is_pc_message(kind, text, files)
+        state = self._pc_state()
+        with state["lock"]:
+            seq = state["seq"]
+            msg["pc_stop_seq"] = seq
+            if is_pc:
+                state["queued"][turn_id] = seq
+        try:
+            self.loop.call_soon_threadsafe(self.handle, msg, b"")
+        except Exception:
+            if is_pc:
+                with state["lock"]:
+                    state["queued"].pop(turn_id, None)
+            raise
         return {"queued": True, "id": turn_id}
 
     def _prime_mic(self):
@@ -289,6 +474,12 @@ class Runtime:
             return
         if self.mic_warmup is None or self.mic_warmup.done():
             self.mic_warmup = self.loop.create_task(self._warmup(microphone=True))
+
+    def _stop_listening(self, turn):
+        if self._recognition and not self._recognition.done():
+            self._recognition.cancel()
+        if turn and self.turn is turn and not turn.done():
+            self._cancel()
 
     def capture(self, enabled):
         with self.capture_lock:
@@ -300,6 +491,9 @@ class Runtime:
             try:
                 if not enabled:
                     self._listening_generation += 1
+                    turn = self._speech_turn
+                    if self._accepting_turns():
+                        self.loop.call_soon_threadsafe(self._stop_listening, turn)
                     self.core.stop_audio_capture()
                     stopped = not self.core.capture_running()
                     if stopped and self.thread.is_alive() and not self._closing.is_set():
@@ -333,6 +527,7 @@ class Runtime:
     def close(self):
         first = not self._closing.is_set()
         self._closing.set()
+        self.services.pc.stop()
         with self.capture_lock:
             if not self.thread.is_alive():
                 return

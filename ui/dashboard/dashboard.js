@@ -4,6 +4,10 @@ import { initCommands } from './home_commands.mjs';
 import { initWorkshop } from './home_workshop.mjs';
 import { initSettingsPages, renderProfile } from './home_settings.mjs';
 import { createDeskArt, decorateHome, icon, initHomeWidgets } from './home_ui.mjs';
+import { initAttachments } from './chat_files.mjs';
+import { initPC, isPCRequest } from './pc_control.mjs';
+let pc;
+let attachments;
 let library;
 const playable = voice => OFFLINE_VOICES.has(voice) || Boolean(voice.includes(':') && library?.can(voice));
 import { AstraWebSocket, onPywebviewReady } from '../shared/ws_client.mjs';
@@ -54,6 +58,7 @@ let renderedThread = null;
 let followChat = true;
 const chatRows = new Map();
 let searchOffer = null;
+const webPrompt = 'найди в интернете ';
 const pendingReplies = new Set();
 const turns = new Map();
 const finishedTurns = new Map();
@@ -91,9 +96,14 @@ function toast(message) {
 
 function init() {
   decorateHome();
+  pc = initPC(() => api, toast);
+  attachments = initAttachments(() => api, () => {
+    updateComposer();
+    renderConnection();
+  }, () => setComposerTools(false), toast);
   settingsPages = initSettingsPages();
   window.addEventListener('astra-profile', ({ detail }) => renderProfile(detail));
-  chatArchive = createChatArchive(selectConversation, toast);
+  chatArchive = createChatArchive(selectConversation, toast, deleteConversation, showSearchMatch);
   workbench = initHomeWidgets(selectTab);
   commands = initCommands();
   workshop = initWorkshop(commands.guardNavigation);
@@ -110,9 +120,19 @@ function init() {
     });
   });
   document.querySelectorAll('[data-prompt]').forEach((button) => {
-    button.addEventListener('click', () => prepareChat(button.dataset.prompt));
+    button.addEventListener('click', () => prepareChat(button.dataset.prompt + searchDraft()));
+  });
+  get('chat-web-search').addEventListener('click', () => {
+    const active = get('chat-input-text').value.startsWith(webPrompt);
+    prepareChat((active ? '' : webPrompt) + searchDraft());
   });
   get('composer-tools-toggle').addEventListener('click', () => setComposerTools(get('composer-tools').hidden));
+  get('chat-pc-help').addEventListener('click', () => prepareChat('Покажи команды ПК'));
+  get('chat-control-pc').addEventListener('click', () => {
+    if (attachments.files.length) return toast('Уберите вложения перед управлением ПК.');
+    const query = get('chat-input-text').value;
+    prepareChat(isPCRequest(query) ? query : 'ПК, ' + query);
+  });
   get('chat-input-text').addEventListener('input', updateComposer);
   get('chat-history-box').addEventListener('scroll', (event) => {
     const log = event.currentTarget;
@@ -131,8 +151,8 @@ function init() {
     get('home-shell').dataset.detailsOpen = String(open);
     get('chat-details-toggle').setAttribute('aria-expanded', String(open));
   });
-  get('tab-home').addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || get('composer-tools').hidden) return;
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || document.querySelector('dialog[open]') || get('composer-tools').hidden) return;
     setComposerTools(false);
     get('composer-tools-toggle').focus();
   });
@@ -424,7 +444,7 @@ function renderConnection() {
   get('pill-ai-status').classList.toggle('active', ready);
   get('pill-ai-status').querySelector('.status-dot').classList.toggle('status-dot-online', ready);
   get('ai-connection-state').textContent = label;
-  get('btn-send-chat').disabled = !ready || Boolean(threadSwitch) || switchFailed;
+  get('btn-send-chat').disabled = !ready || Boolean(threadSwitch) || switchFailed || Boolean(attachments?.busy);
   const stop = get('btn-stop-chat');
   stop.hidden = !ready || !turn || turn.thread !== chatArchive.active;
   stop.disabled = Boolean(turn?.stopping);
@@ -432,6 +452,7 @@ function renderConnection() {
 
 function handleConnection(connection) {
   if (connection !== 'ready') {
+    pc?.stop();
     deferredTelemetry = null;
     if (turns.size) {
       for (const id of turns.keys()) finishTurn(id, 'Связь прервана');
@@ -474,10 +495,18 @@ function renderTelemetry(message) {
 function setComposerTools(open) {
   get('composer-tools').hidden = !open;
   get('composer-tools-toggle').setAttribute('aria-expanded', String(open));
+  if (open) get('attach-files').focus();
 }
 
 function updateComposer() {
-  get('chat-form').dataset.empty = String(!get('chat-input-text').value.trim());
+  const text = get('chat-input-text').value;
+  get('pc-hint').hidden = !isPCRequest(text) || Boolean(attachments?.files.length);
+  get('chat-form').dataset.empty = String(!text.trim() && !attachments?.files.length);
+  get('chat-web-search').setAttribute('aria-pressed', String(text.startsWith(webPrompt)));
+}
+
+function searchDraft() {
+  return get('chat-input-text').value.replace(/^найди (?:в интернете|в истории|файл) /iu, '');
 }
 
 function prepareChat(text) {
@@ -515,6 +544,7 @@ function createBubble(message) {
   const sources = node('div', 'source-list');
   sources.setAttribute('aria-label', 'Источники');
   bubble.append(content, sources, status);
+  attachments.render(message, bubble);
   row.append(bubble);
   chatRows.set(message, { row, content, status, sources, renderedSources: null });
   updateBubble(message);
@@ -587,11 +617,11 @@ function clearSearchOffer() {
 function restoreConversation() {
   if (!api?.new_conversation) return;
   switchFailed = false;
-  const thread = chatArchive.active;
+  const thread = chatArchive.ensure();
   const previous = threadSwitch;
   const pending = Promise.resolve(previous).then(async () => {
     if (threadSwitch !== pending) return;
-    if (!await api.new_conversation(conversationHistory(thread))) {
+    if (!await api.new_conversation(conversationHistory(thread), thread.id)) {
       // Never send a new question with context from a different chat.
       if (!await api.new_conversation([])) throw new Error();
       toast('История недоступна. Начат разговор без контекста.');
@@ -610,6 +640,9 @@ function restoreConversation() {
 }
 
 function selectConversation() {
+  if (pc?.active && activeTurnId) stream.send('turn.cancel', { id: activeTurnId });
+  pc?.stop();
+  attachments?.reset();
   clearSearchOffer();
   restoreConversation();
   followChat = true;
@@ -620,6 +653,15 @@ function selectConversation() {
   chatDirty = true;
   syncWorkspace();
   renderConnection();
+}
+
+function showSearchMatch(message) {
+  const view = chatRows.get(message);
+  if (!view) return;
+  followChat = false;
+  view.row.scrollIntoView({ block: 'center' });
+  view.content.animate([{ backgroundColor: 'var(--accent-cyan-dim)' }, { backgroundColor: 'transparent' }],
+    { duration: 1800 });
 }
 
 function showChatMessage(thread, message) {
@@ -698,14 +740,16 @@ function receiveMic(message) {
   scheduleMic();
 }
 
-function startTurn(id, text, recognized = false) {
+function startTurn(id, text, recognized = false, privateRequest = false) {
   clearSearchOffer();
   const thread = chatArchive.ensure();
   const turn = { thread, reply: null, stopping: false };
   turns.set(id, turn);
   activeTurnId = id;
   if (text) {
-    const user = chatArchive.append(thread, 'user', text, recognized ? 'Голосовой ввод' : '');
+    const control = privateRequest || isPCRequest(text);
+    if (control) pc.start(id);
+    const user = chatArchive.append(thread, 'user', text, recognized ? 'Голосовой ввод' : '', control);
     turn.question = user;
     showChatMessage(thread, user);
     chatArchive.persist();
@@ -715,11 +759,14 @@ function startTurn(id, text, recognized = false) {
   return turn;
 }
 
-function sendChat(event) {
+async function sendChat(event) {
   event.preventDefault();
   const input = get('chat-input-text');
-  const text = input.value.trim();
+  if (attachments.busy) return;
+  const files = attachments.files;
+  const text = input.value.trim() || (files.length ? 'Опиши и проанализируй вложения.' : '');
   if (!text) return;
+  if (files.length && isPCRequest(text)) return toast('Отправьте команду управления ПК отдельно от вложений.');
   if (new TextEncoder().encode(text).length > 8192) {
     feedback('chat-feedback', 'Сообщение слишком длинное. Сократите его и отправьте снова.', 'error');
     return;
@@ -727,23 +774,49 @@ function sendChat(event) {
   if (stream.state !== 'ready' || threadSwitch || switchFailed) return;
 
   const id = crypto.randomUUID();
-  if (!stream.send('chat.send', { id, text, mode: get('ai-mode').value })) {
+  if (files.length) {
+    const thread = chatArchive.ensure();
+    const turn = startTurn(id, text);
+    attachments.show(turn.question, files, chatRows.get(turn.question)?.row);
+    const result = await attachments.send(id, text, get('ai-mode').value, thread.id);
+    if (thread !== chatArchive.active) {
+      if (!result?.queued) finishTurn(id, 'Не отправлено');
+      return;
+    }
+    if (!result?.queued) {
+      finishTurn(id, 'Не отправлено');
+      renderConnection();
+      feedback('chat-feedback', result?.error || 'Не удалось отправить вложения.', 'error');
+      return;
+    }
+  } else if (!stream.send('chat.send', { id, text, mode: get('ai-mode').value })) {
     feedback('chat-feedback', 'Отправка прервана. Сообщение осталось в поле ввода.', 'error');
     return;
   }
-  input.value = '';
+  if (!files.length || input.value.trim() === text) input.value = '';
   followChat = true;
   updateComposer();
   setComposerTools(false);
-  startTurn(id, text);
+  if (!files.length) startTurn(id, text);
 }
 
 function cancelChat() {
   const turn = turns.get(activeTurnId);
   if (!turn || turn.stopping || turn.thread !== chatArchive.active) return;
+  pc.stop();
   if (!stream.send('turn.cancel', { id: activeTurnId })) return;
   turn.stopping = true;
   renderConnection();
+}
+
+async function deleteConversation(thread) {
+  if (!api?.delete_conversation) return;
+  try {
+    await threadSwitch;
+    if (!await api.delete_conversation(thread.id)) throw new Error();
+  } catch {
+    toast('Не удалось удалить запросы этого чата из памяти Астры.');
+  }
 }
 
 function clearChat() {
@@ -755,6 +828,7 @@ function clearChat() {
 }
 
 function finishTurn(id, status = '') {
+  pc.finish(id);
   const turn = turns.get(id);
   if (turn && !turn.thread.removed) {
     if (status) {
@@ -769,6 +843,7 @@ function finishTurn(id, status = '') {
       }
     }
     chatArchive.persist();
+    chatArchive.refreshSearch();
   }
   turns.delete(id);
   finishedTurns.set(id, turn);
@@ -778,12 +853,29 @@ function finishTurn(id, status = '') {
 
 function handleMessage(message) {
   const { type, id, text } = message;
+  if (type === 'pc.review' || type === 'pc.status') {
+    const turn = turns.get(id);
+    if (!turn || turn.stopping || turn.thread !== chatArchive.active || id !== activeTurnId) return;
+    if (type === 'pc.review') pc.review(message);
+    else feedback('chat-feedback', message.message);
+    return;
+  }
   if (type === 'telemetry') {
     renderTelemetry(message);
     return;
   }
   if (type === 'mic.level' || type === 'mic.state') {
     receiveMic(message);
+    return;
+  }
+  if (type === 'chat.screen') {
+    const turn = turns.get(id);
+    if (turn?.question && api?.screen_preview) {
+      api.screen_preview(message.token).then(file => {
+        if (file && !turn.thread.removed && turn.thread === chatArchive.active)
+          attachments.show(turn.question, [file], chatRows.get(turn.question)?.row);
+      }).catch(() => toast('Снимок недоступен.'));
+    }
     return;
   }
   if (type === 'chat.sources') {
@@ -822,18 +914,20 @@ function handleMessage(message) {
   }
   if (typeof id !== 'string' || !TURN_ID.test(id) || finishedTurns.has(id) || typeof text !== 'string') return;
   if (type === 'chat.user') {
-    if (!turns.has(id) && text) startTurn(id, text, true);
+    if (!turns.has(id) && text) startTurn(id, text, true, message.local_preview);
     return;
   }
   if (type !== 'chat.delta' && type !== 'chat.done') return;
-
-  const turn = turns.get(id) || startTurn(id);
+  const turn = turns.get(id);
+  if (!turn) return;
   if (!turn.thread.removed && (text || turn.reply || message.cancelled)) {
     turn.reply ??= chatArchive.append(turn.thread, 'astra', '');
+    if (message.local_preview) turn.reply.localPreview = true;
     turn.reply.text = type === 'chat.done' ? text : turn.reply.text + text;
     showChatMessage(turn.thread, turn.reply);
   }
   if (type === 'chat.done') {
+    if (turn.question?.localPreview && id === activeTurnId) feedback('chat-feedback');
     if (!message.cancelled && turn.question && turn.reply && ['user', 'game'].includes(message.memory_scope)) {
       turn.question.pair = turn.reply.pair = id;
       turn.reply.scope = message.memory_scope;
@@ -1152,4 +1246,9 @@ document.addEventListener('DOMContentLoaded', init, { once: true });
 window.addEventListener('astra-open-chat', () => {
   document.querySelector('[data-tab="home"]')?.click();
   requestAnimationFrame(() => document.getElementById('chat-input-text')?.focus());
+});
+window.addEventListener('astra-open-pc', () => {
+  selectTab('home');
+  if (pc.active) return;
+  get('chat-control-pc').click();
 });

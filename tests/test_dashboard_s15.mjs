@@ -162,8 +162,12 @@ test('Narrow windows · navigation, actions, time inspector and seat preview', o
   }
   await click('[data-tab="model"]');
   await until(() => read('!el("avatar-model").disabled'), 'preview loaded');
+  await read("el('avatar-poses').scrollIntoView({block:'center'})");
+  assert.equal(await read("el('avatar-poses').querySelectorAll('button:not([hidden])').length"), 8);
+  assert.deepEqual(await read("overflow('#avatar-poses,#avatar-poses button')"), []);
   for(const [anchor,seat] of [['window','window'],['taskbar_sit','taskbar'],['free','']]) {
-    await read(`el('avatar-anchor').value='${anchor}';el('avatar-anchor').dispatchEvent(new Event('change'));true`);
+    await click(`#avatar-poses [data-anchor="${anchor}"]`);
+    assert.equal(await read("el('avatar-poses').querySelector('[aria-pressed=true]').dataset.anchor"), anchor);
     await until(() => read(`document.querySelector('.model-preview').dataset.seat==='${seat}'`),'seat '+anchor);
     if(seat) assert.ok(await read(`Math.abs(document.querySelector('.preview-ledge').offsetTop -
       document.querySelector('.model-preview').clientHeight*.64)<1`), 'seat at 64% for ' + anchor);
@@ -177,12 +181,13 @@ test('Narrow windows · navigation, actions, time inspector and seat preview', o
         const bar = box.querySelector('.preview-ledge').getBoundingClientRect();
         const top = rect.top + box.clientTop;
         const stage = box.querySelector('.model-stage').getBoundingClientRect();
-        return {height:box.clientHeight,bar:bar.top-top,perch:parseFloat(perch.height),
+        return {height:box.clientHeight,bar:bar.top-top,perch:perch.content,
                 offset:stage.top-top, stage:stage.height};
       })()`);
       const {height,bar,perch,offset,stage} = placement;
-      assert.ok(perch > 0 && Math.abs(bar - height*(.64+72/333)) < 1 &&
-        Math.abs(offset + .64*stage + perch - bar) < 1, JSON.stringify(placement));
+      assert.ok(perch === 'none' && Math.abs(bar - height*(.64+72/333)) < 1 &&
+        Math.abs(offset + .64*stage - bar) < 1, JSON.stringify(placement));
+      assert.equal(await read("el('avatar-poses').querySelector('[aria-pressed=true]').dataset.anchor"), 'window');
       await shot('taskbar-model-preview');
     } else {
       assert.ok(await read("!document.querySelector('.model-preview[data-perch]')"));
@@ -399,6 +404,56 @@ test('Editor · simulate locally, confirm a single run, identify failures and sh
   assertClean(events, origin);
 });
 
+test('Window drag regions · moving the morning briefing node and canvas', options, async t => {
+  const { command, evaluate: read, navigate, events, origin, click } = await dashboard(t, 'workshop');
+  const point = (selector, x = 0.5, y = 0.5) => read(`(() => {
+    const box = document.querySelector('${selector}').getBoundingClientRect();
+    return {x: box.left + box.width * ${x}, y: box.top + box.height * ${y}};
+  })()`);
+  const movesWindow = ({x,y}) => read(`document.elementFromPoint(${x},${y}).matches('.pywebview-drag-region')`);
+  const drag = async (start, dx, dy) => {
+    assert.equal(await movesWindow(start), false);
+    const end = {x: start.x + dx, y: start.y + dy};
+    const mouse = (type, position, buttons) => command('Input.dispatchMouseEvent',
+      {type, ...position, button: 'left', buttons, clickCount: 1});
+    await mouse('mousePressed', start, 1);
+    if (dx || dy) await mouse('mouseMoved', end, 1);
+    await mouse('mouseReleased', end, 0);
+  };
+  assert.ok(await movesWindow(await point('.titlebar-brand')));
+  assert.equal(await movesWindow(await point('.nav-tab-btn')), false);
+  assert.equal(await movesWindow(await point('#btn-win-close')), false);
+  assert.equal(await movesWindow(await point('.main-viewport')), false);
+
+  await navigate('dashboard/flow_editor.html?flow=scenario_morning');
+  const node = '.flow-node[data-node-id=greeting]';
+  await until(() => read(`!!document.querySelector('${node}') && window.flowEditor != null`), 'morning briefing');
+  assert.ok(await movesWindow(await point('.flow-top-toolbar', 0.5, 0.08)));
+  for (const selector of ['.flow-back', '#flow-name-input', '#btn-run-flow']) {
+    assert.equal(await movesWindow(await point(selector)), false, selector);
+  }
+  const positions = () => read('flowEditor.getState().nodes.map(n => n.position)');
+  const original = await positions();
+  for (const handle of ['.node-summary', '.node-title']) {
+    const start = await point(node + ' ' + handle);
+    await drag(start, 72, -28);
+    const end = await point(node + ' ' + handle);
+    assert.ok(Math.abs(end.x - start.x - 72) < 1 && Math.abs(end.y - start.y + 28) < 1);
+    assert.ok(await read('el("flow-inspector").hidden'));
+    assert.deepEqual((await positions()).slice(0, 2), original.slice(0, 2));
+    await click('#btn-flow-undo');
+    assert.deepEqual(await positions(), original);
+  }
+  const before = await point(node);
+  await drag(await point('#canvas-viewport', 0.1, 0.5), 33, -16);
+  const after = await point(node);
+  assert.ok(Math.abs(after.x - before.x - 33) < 1 && Math.abs(after.y - before.y + 16) < 1);
+  assert.deepEqual(await positions(), original);
+  await drag(await point(node + ' .node-summary'), 0, 0);
+  assert.ok(await read('!el("flow-inspector").hidden'));
+  assertClean(events, origin);
+});
+
 test('Editor · responsive controls and fit', options, async t => {
   const { events, origin, evaluate: read, setViewport, navigate, click, shot } = await openEdge(t, fixture, shots);
   await setViewport(1080, 720);
@@ -407,8 +462,9 @@ test('Editor · responsive controls and fit', options, async t => {
   for (const [w, h, scale] of [[1080,720,1], [940,620,1], [819,512,1.25], [680,600,1], [480,720,1]]) {
     await setViewport(w, h, scale);
     const inBounds = '(() => {const v=el("canvas-viewport").getBoundingClientRect(); return [...document.querySelectorAll(".flow-node")].every(node=>{const b=node.getBoundingClientRect();return b.left>=v.left && b.top>=v.top && b.bottom<=v.bottom && b.right<=v.right})})()';
+    // The media query change can arrive after the viewport resize and initial fit.
+    await until(async () => (await read('el("flow-library").hidden')) === (w <= 680), 'Library at ' + w, 2500);
     await until(() => read(inBounds), 'Automatic fit at ' + w, 2500);
-    assert.equal(await read('el("flow-library").hidden'), w <= 680);
     assert.ok(await read('el("flow-simulation-branch").clientWidth > 100'));
     if (w !== 940) await shot('editor-' + w);
     const bad = await read('overflow(".flow-top-toolbar, .flow-header-actions, .flow-name, .flow-canvas-tools, .flow-canvas-actions, .flow-zoom, .flow-console-header, .flow-identity, .flow-sidebar-top, .flow-segments")');

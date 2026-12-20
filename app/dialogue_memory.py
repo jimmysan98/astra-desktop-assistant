@@ -9,6 +9,10 @@ QUESTION_LIMIT = 1400
 ANSWER_LIMIT = 2300
 
 
+class LocalReply(str):
+    """A completed local request eligible for the same history as a chat reply."""
+
+
 def channel(mode):
     # Typed tasks, code and ordinary voice input are different ways of talking
     # in the same chat. Game history must not enter the personal context.
@@ -57,6 +61,32 @@ _RECALL_ANSWER = re.compile(
     r"(?:(?:повтори|напомни)(?: мне)? (?:свой |твой )?(?:" + _PRIOR + r" )?ответ"
     r"|что ты (?:мне )?(?:сказала|ответила)(?: до этого| в прошлый раз)?)"
 )
+
+_HISTORY_SEARCH = re.compile(
+    r"(?:пожалуйста[, ]+)?(?:найди|поищи|ищи|поиск|можешь найти)(?: мне)? "
+    r"(?:в|по) (?:истории(?: (?:чатов|запросов|сообщений))?|памяти|(?:моих )?чатах|(?:моим )?чатам)"
+    r"(?:[ ,:]+(?:про |о |об )?(.+))?"
+)
+_ARCHIVE = re.compile(
+    r"(?:(?:напомни|скажи|вспомни)(?: мне)?[, ]+)?"
+    r"(?:(?:покажи |перечисли )?мои (?:последние |прошлые )?(?:запросы|вопросы|просьбы|команды)"
+    r"|(?:покажи )?истори(?:я|ю) (?:моих )?(?:вопросов|запросов|просьб)"
+    r"|(?:что|о ч[её]м) я раньше (?:тебя |у тебя )?(?:спрашивал|просил)а?"
+    r"|(?:что|о ч[её]м) я (?:тебя |у тебя |тебе )?(?:спрашивал|просил|попросил|спросил)а?"
+    r"(?: у тебя| тебя| тебе)?(?: сделать)?"
+    r"(?: раньше| в прошлых чатах| в других чатах| в прошлый раз| (?:про|о|об) (?P<topic>.+)))"
+)
+
+
+def archive_topic(line, turns):
+    """None means ordinary chat, an empty string requests the newest questions."""
+    key = " ".join(line.casefold().strip(" ,.!?…").split())
+    if search := _HISTORY_SEARCH.fullmatch(key):
+        return search[1] or ""
+    match = _ARCHIVE.fullmatch(key)
+    if not match or (turns and key.endswith(" в прошлый раз")):
+        return None
+    return match["topic"] or ""
 
 
 def recall(line, turns, enabled):

@@ -80,7 +80,8 @@ function installFixture(hasWhite) {
       },
       open_source: async (url) => { fixture.calls.push(['source', url]); return { ok: true }; },
       open_search_once: async (token) => { fixture.calls.push(['search', token]); return true; },
-      new_conversation: async (turns) => { fixture.history = turns; return true; },
+      new_conversation: async (turns, id) => { fixture.history = turns; fixture.chat = id; return true; },
+      delete_conversation: async id => { fixture.deleted = id; return true; },
       memory_records: async (scope) => ({records: scope === 'user' && !fixture.forgot ?
         [{id: 7, text: '<b>Важно</b>'}] : [], more: false}),
       forget_record: async (...args) => { fixture.forgot = args; return {ok: true}; },
@@ -269,6 +270,8 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   await until(() => evaluate('fixture.calls.findLast(call => call[0] === "commands")[1].length === 2'), 'command deleted');
   await evaluate(`document.querySelector('#command-search').value = ''; document.querySelector('#command-search').dispatchEvent(new Event('input'));`);
   await until(async () => (await content('#model-preview-status')).includes(hasWhite ? 'White_Haired_Girl' : 'Kujira'), 'real model preview');
+  assert.equal(await evaluate('document.querySelectorAll("#avatar-poses button:not([hidden])").length'), hasWhite ? 6 : 8);
+  assert.ok(await evaluate('document.querySelector("#avatar-anchor").hidden'));
   const cleanup = await evaluate(`(async () => {
     const {VRMViewer} = await import('../avatar/vrm_viewer.js');
     const {loadModelPreview} = await import('./model_preview.mjs');
@@ -414,7 +417,17 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   await receive({ type: 'chat.user', id: 'private_1', text: 'Покажи файл' });
   await receive({ type: 'chat.done', id: 'private_1', text: 'Личный путь', cancelled: false });
   const originalChat = await evaluate('document.querySelector("[data-thread-id][aria-current]").dataset.threadId');
+  assert.equal(await evaluate('fixture.chat'), originalChat);
   await click('#btn-new-chat');
+  await evaluate('document.querySelector("#chat-input-text").value = "Байкал"');
+  await click('#chat-web-search');
+  assert.equal(await evaluate('document.querySelector("#chat-input-text").value'), 'найди в интернете Байкал');
+  await click('#chat-web-search');
+  assert.equal(await evaluate('document.querySelector("#chat-input-text").value'), 'Байкал');
+  await click('#composer-tools-toggle');
+  await click('#composer-tools [data-prompt="найди в истории "]');
+  assert.equal(await evaluate('document.querySelector("#chat-input-text").value'), 'найди в истории Байкал');
+  await evaluate('document.querySelector("#chat-input-text").value = ""');
   await click('#composer-tools-toggle');
   await click('#composer-tools [data-prompt="найди в интернете "]');
   const webPacket = await evaluate(`const input = document.querySelector('#chat-input-text'); input.value += 'что посмотреть в Казани за выходные?';
@@ -424,6 +437,21 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   await receive({ type: 'chat.done', id: webPacket.id, text: 'Я бы разделила прогулку на два дня.\n\nВ субботу начните с Кремля и набережной. Во второй половине дня зайдите в центр семьи «Казан».\n\nВ воскресенье пройдите по Старо-Татарской слободе и загляните в музей чак-чака.', cancelled: false });
   assert.equal(await evaluate('document.querySelectorAll("[data-thread-id]").length'), 2);
   const webChat = await evaluate('document.querySelector("[data-thread-id][aria-current]").dataset.threadId');
+  const filterChats = (term) => evaluate(`{
+    const filter = document.querySelector('#chat-search');
+    filter.value = ${JSON.stringify(term)};
+    filter.dispatchEvent(new Event('input'));
+    Array.from(document.querySelectorAll('[data-thread-id]'), item => item.dataset.threadId);
+  }`);
+  assert.deepEqual(await filterChats('ГОЛОСОВОЙ вопрос'), [originalChat]);
+  assert.deepEqual(await filterChats('завершенный ответ'), [originalChat]);
+  await click('[data-thread-id]');
+  assert.equal(await evaluate('fixture.chat'), originalChat);
+  assert.ok(await evaluate('document.querySelectorAll(".chat-bubble-text").length > 1'));
+  assert.deepEqual(await filterChats('Казани'), [webChat]);
+  assert.deepEqual(await filterChats('нет совпадения'), []);
+  assert.equal(await content('#chat-threads-empty'), 'Ничего не найдено.');
+  assert.equal((await filterChats('')).length, 2);
   await click(`[data-thread-id="${originalChat}"]`);
   assert.equal(await content('.chat-msg-user .chat-bubble-text'), 'Привет');
   const restored = [{ scope: 'user', question: 'Мой голосовой вопрос', answer: 'Завершённый ответ' }];
@@ -448,6 +476,7 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
     }`);
   }
   await click('#btn-clear-chat');
+  assert.equal(await evaluate('fixture.deleted'), webChat);
   assert.equal(await visible('#chat-empty'), true);
   assert.equal(await evaluate('document.querySelectorAll("[data-thread-id]").length'), 1);
   await receive({ type: 'chat.user', id: 'search_1', text: 'Найди информацию о Байкале' });
@@ -492,6 +521,7 @@ test('dashboard, FlowEditor and VRM overlay in isolated Edge at both desktop siz
   await click('#btn-last-chat');
   assert.equal(await content('.chat-msg-user .chat-bubble-text'), 'Привет');
   assert.deepEqual(await evaluate('fixture.history'), restored, 'only approved pairs survive a page reload');
+  assert.equal(await evaluate('fixture.chat'), originalChat);
   await click('[data-tab="desktop"]');
   assert.equal(await evaluate('document.querySelector("#desktop-widgets").firstElementChild.dataset.widget'), 'tasks');
   assert.equal(await content('#calendar-events-list .timeline-title'), 'Ревью дизайна');

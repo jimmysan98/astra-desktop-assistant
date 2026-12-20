@@ -200,7 +200,7 @@ export class LivLivViewer extends Portrait25DViewer {
     for (const i of [0,1]) {
       const side = i ? 1 : -1;
       const elbow = i ? 766 : 285;
-      const handX = i ? 945 : 95;
+      const handX = i ? 941 : 98;
       const rest = side * swing * .09;
       const angle = i ? rest : rest * (1 - wave) + wave * (1.92 + .16 * Math.sin(u * 24));
       ctx.save();
@@ -212,9 +212,9 @@ export class LivLivViewer extends Portrait25DViewer {
       ctx.save(); ctx.clip(armClip[i]); ctx.beginPath(); ctx.rect(0,0,1024,1480); ctx.clip();
       this.part('body');
       ctx.restore();
-      ctx.translate(handX,1470);
-      ctx.scale(2.55,2.74);
-      drawHand(ctx,0,0,side,side * -.23 + (i ? 0 : wave * (.85 + .17 * Math.cos(u * 24))));
+      ctx.translate(handX,1474);
+      ctx.scale(2.55,2.68);
+      drawHand(ctx,0,0,side,side * -.31 + (i ? 0 : wave * (.85 + .17 * Math.cos(u * 24))));
       ctx.restore();
     }
   }

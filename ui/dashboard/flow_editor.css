@@ -136,6 +136,9 @@ svg { flex: none; }
 [data-flow-icon] { display: inline-flex; flex: none; }
 
 .flow-top-toolbar { flex: none; min-height: 62px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 15px; padding: 9px 0 0; }
+.pywebview-drag-region { cursor: grab; user-select: none; }
+.pywebview-drag-region:active { cursor: grabbing; }
+.flow-top-toolbar a { cursor: pointer; }
 .flow-identity, .flow-header-actions { display: flex; min-width: 0; align-items: center; gap: 8px; }
 .flow-header-actions { justify-content: end; }
 .flow-back { display: inline-flex; flex: none; gap: 7px; align-items: center; padding: 7px 10px; border: 1px solid transparent; border-radius: 10px; color: var(--secondary); text-decoration: none; font-weight: 620; }
@@ -242,7 +245,7 @@ svg { flex: none; }
 .flow-status-pill[data-issue="true"] .flow-status-dot { background: var(--amber); }
 .flow-canvas-hints { top: 10px; left: 50%; transform: translateX(-50%); min-width: max-content; max-width: calc(100% - 20px); }
 
-.flow-node { position: absolute; width: 208px; height: 96px; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--node-color) 33%, var(--node-border-mix)); border-radius: 13px; background: linear-gradient(145deg, color-mix(in srgb, var(--node-color) 8%, var(--node-bg-a)), var(--node-bg-b)); box-shadow: 0 7px 14px var(--shadow-soft), inset 0 1px var(--inset-light); cursor: default; }
+.flow-node { position: absolute; width: 208px; height: 96px; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--node-color) 33%, var(--node-border-mix)); border-radius: 13px; background: linear-gradient(145deg, color-mix(in srgb, var(--node-color) 8%, var(--node-bg-a)), var(--node-bg-b)); box-shadow: 0 7px 14px var(--shadow-soft), inset 0 1px var(--inset-light); cursor: grab; }
 .flow-node[data-selected="true"] { border-color: var(--purple); box-shadow: 0 0 0 2px color-mix(in srgb, var(--purple) 22%, transparent), 0 7px 14px var(--shadow-soft); }
 .flow-node[data-visited="true"] { border-color: var(--green); }
 .flow-node[data-issue="true"] { border-color: var(--amber); }
@@ -251,7 +254,7 @@ svg { flex: none; }
 #flow-run-name { overflow-wrap: anywhere; }
 .node-header { display: flex; justify-content: space-between; min-width: 0; gap: 4px; }
 .node-select { width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: start; gap: 3px; color: var(--text); padding: 0; border: 0; background: transparent; cursor: grab; text-align: start; }
-.node-select:active { cursor: grabbing; }
+.flow-node:active, .node-select:active { cursor: grabbing; }
 .node-type-badge { display: flex; align-items: center; gap: 5px; color: var(--node-color); font-size: 11px; font-weight: 680; }
 .node-type-badge .flow-icon { width: 13px; height: 13px; }
 .node-title { font-size: 14px; line-height: 1.22; font-weight: 680; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

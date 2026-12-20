@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import sqlite3
 from urllib.parse import urlsplit
 
 from .assistant_services import AssistantError, weather, web_url, normalize
@@ -58,6 +59,78 @@ class DesktopAPI:
                     seen.add(name)
                     names.append(name)
         return names, default_name
+
+    def resolve_pc_review(self, token, index):
+        rt = getattr(self, "_runtime", None)
+        return bool(rt and isinstance(token, str) and rt.services.pc.resolve(token, index))
+
+    def pc_preview(self, token):
+        rt = getattr(self, "_runtime", None)
+        if rt and isinstance(token, str):
+            return rt.services.pc.preview(token)
+
+    def stop_pc_control(self):
+        rt = getattr(self, "_runtime", None)
+        if not rt:
+            return False
+        if hasattr(rt, "stop_pc"):
+            return bool(rt.stop_pc())
+        return bool(rt.services.pc.stop())
+
+    def prepare_chat_file(self, name, data):
+        from .attachments import FileError, prepare
+        try:
+            svc = self._runtime.services
+            thread = svc.thread_id
+            file = prepare(name, data)
+            return file.preview(svc.attachments.put(thread, file))
+        except FileError as exc:
+            return {"error": str(exc)}
+        except Exception:
+            return {"error": "Не удалось прочитать файл. Проверьте формат и содержимое."}
+
+    def capture_chat_screen(self):
+        from .attachments import screenshot
+        try:
+            svc = self._runtime.services
+            thread = svc.thread_id
+            file = screenshot(getattr(self, "dashboard_win", None))
+            return file.preview(svc.attachments.put(thread, file))
+        except Exception:
+            return {"error": "Не удалось снять экран."}
+
+    def screen_preview(self, token):
+        svc = self._runtime.services
+        try:
+            return svc.attachments.get(svc.thread_id, token).preview(token)
+        except (TypeError, ValueError):
+            return None
+
+    def screen_cloud_status(self):
+        svc = self._runtime.services
+        return {"enabled": svc.screen_cloud and not offline(), "offline": offline()}
+
+    def set_screen_cloud(self, enabled):
+        svc = self._runtime.services
+        svc.screen_cloud = enabled is True and not offline() and svc.profile["provider"] != "none"
+        return svc.screen_cloud
+
+    def send_chat_files(self, turn_id, text, mode, tokens, chat_id):
+        import re
+        from .attachments import MAX_FILES
+        from .pipeline import MODES
+        rt = self._runtime
+        try:
+            if (not isinstance(tokens, list) or not 1 <= len(tokens) <= MAX_FILES
+                    or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", turn_id) or mode not in MODES):
+                raise ValueError
+            with rt.services.lock:
+                if chat_id != rt.services.chat_id:
+                    raise ValueError
+                files = tuple(rt.services.attachments.get(rt.services.thread_id, token) for token in tokens)
+                return rt.submit(text, files=files, turn_id=turn_id, mode=mode)
+        except (RuntimeError, TypeError, ValueError):
+            return {"error": "Не удалось отправить вложения. Прикрепите их заново."}
 
     def save_note_markdown(self, tab, content):
         from .note_export import export_markdown
@@ -274,16 +347,33 @@ class DesktopAPI:
         except Exception:
             return {"error": "Проверьте устройство и права записи профиля."}
 
-    def new_conversation(self, history=None):
+    def new_conversation(self, history=None, chat_id=None):
         if not getattr(self, "_runtime", None):
             return False
         try:
-            self._runtime.services.reset_thread(history)
+            services = self._runtime.services
+            stored = None
+            if chat_id is not None and services.profile["memory"]:
+                try:
+                    stored = self._runtime.pipeline.memory.load_chat(chat_id)
+                except (OSError, sqlite3.Error):
+                    # The UI may still have the completed pairs if the disk is unavailable.
+                    pass
+            services.reset_thread(history, chat_id, stored)
         except ValueError:
             return False
         if hasattr(self._runtime, "cancel_dialogue"):
             self._runtime.cancel_dialogue()
         return True
+
+    def delete_conversation(self, chat_id):
+        try:
+            if chat_id == self._runtime.services.chat_id:
+                self.new_conversation()
+            self._runtime.pipeline.memory.delete_chat(chat_id)
+            return True
+        except (OSError, sqlite3.Error, ValueError):
+            return False
 
     def memory_records(self, scope="user", offset=0):
         try:

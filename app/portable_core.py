@@ -271,7 +271,8 @@ class PortableCore:
                         self._loop.call_soon_threadsafe(self._handler, {"type": "barge_in", "epoch": epoch}, b"")
                     if decision.speech:
                         if not speech:
-                            if self.live_vosk or self._clients["dashboard"]:
+                            # Interrupt PC work on speech onset even with the dashboard closed.
+                            if self.live_vosk or self._clients["dashboard"] or self._clients["avatar"]:
                                 self._loop.call_soon_threadsafe(self._handler, {"type": "speech.start"}, b"")
                             speech.extend(pre)
                             pre.clear()
@@ -284,7 +285,7 @@ class PortableCore:
                     else:
                         pre.extend(data)
                         del pre[:-9600]
-                    if self._clients["dashboard"] and captured_at >= meter_at:
+                    if (self._clients["dashboard"] or self._clients["avatar"]) and captured_at >= meter_at:
                         meter_at = captured_at + 0.125
                         rms = float(np.sqrt(np.mean(samples[0, 64:]**2)))
                         event = {"type": "mic.level", "level": min(1., rms*10), "speech": bool(speech)}

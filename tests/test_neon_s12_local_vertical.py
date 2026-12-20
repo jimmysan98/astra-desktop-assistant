@@ -1,4 +1,4 @@
-"""Sprint 1.2 QA suite: 5 Silero voices, 25 cached prompts, Vosk, local chat, single mic, cancel, idle unload.
+"""Sprint 1.2 QA suite: 5 Silero voices, 40 cached prompts, Vosk, local chat, single mic, cancel, idle unload.
 
 Strict QA invariants:
 - No outbound network traffic (loopback-only audit hook enforced for the entire session).
@@ -113,10 +113,10 @@ class _RecordingOutput:
 
 
 # ---------------------------------------------------------------------------
-# 1. All 25 short phrases (5 voices x 5 PROMPTS) without launching model/torch
+# 1. All 40 short phrases (5 voices x 8 PROMPTS) without launching model/torch
 # ---------------------------------------------------------------------------
 
-def test_25_short_phrases_stream_without_spawning_model_or_importing_torch(tmp_path):
+def test_cached_short_phrases_stream_without_spawning_model_or_importing_torch(tmp_path):
     # Verify in a clean child Python process so torch import state is indisputable.
     script = f"""
 import asyncio, hashlib, math, os, struct, sys
@@ -139,7 +139,7 @@ from astra_assistant.app.voice_access import LOCAL, PROMPTS
 async def main():
     rt = Runtime(None, lambda *_: None)
     assert LOCAL[1:] == ("aidar", "baya", "kseniya", "xenia", "eugene")
-    assert len(PROMPTS) == 5
+    assert len(PROMPTS) == 8
     by_phrase = {{p: set() for p in PROMPTS}}
     total_checked = 0
     for voice in LOCAL[1:]:
@@ -153,12 +153,12 @@ async def main():
             assert rms > 0.005, f"Near-silent prompt for {{voice}}/{{phrase}}: rms={{rms}}"
             by_phrase[phrase].add(hashlib.sha256(pcm).hexdigest())
             total_checked += 1
-    assert total_checked == 25
+    assert total_checked == 40
     for phrase, digests in by_phrase.items():
         assert len(digests) == 5, f"Duplicate voice PCM for {{phrase}}"
     assert rt.local.process is None, "LocalInference process was spawned!"
     assert "torch" not in sys.modules, "torch was imported for cached prompts!"
-    print("OK_25_NO_MODEL")
+    print("OK_40_NO_MODEL")
 
 asyncio.run(main())
 """
@@ -170,7 +170,7 @@ asyncio.run(main())
         check=False,
     )
     assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"
-    assert "OK_25_NO_MODEL" in res.stdout
+    assert "OK_40_NO_MODEL" in res.stdout
 
 
 # ---------------------------------------------------------------------------

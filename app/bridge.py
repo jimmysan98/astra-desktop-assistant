@@ -119,6 +119,8 @@ class AstraBridge(DesktopAPI):
         """Bind live pywebview window references after window creation."""
         self.avatar_win = avatar_window
         self.dashboard_win = dashboard_window
+        if self._runtime:
+            self._bind_avatar_controls(self._runtime)
         for obj in (avatar_window, dashboard_window):
             if obj is not None:
                 try:
@@ -269,6 +271,20 @@ class AstraBridge(DesktopAPI):
             self.window_manager.show_window("dashboard")
         if self.dashboard_win and hasattr(self.dashboard_win, "evaluate_js"):
             self.dashboard_win.evaluate_js("window.dispatchEvent(new Event('astra-open-chat'))")
+
+    def open_avatar_pc(self) -> bool:
+        """Focus the normal PC composer. Clicking the avatar never submits a task."""
+        if not self.dashboard_win:
+            return False
+        if self.window_manager:
+            self.window_manager.show_window("dashboard")
+        self.dashboard_win.evaluate_js("window.dispatchEvent(new Event('astra-open-pc'))")
+        return True
+
+    def get_avatar_pc_state(self) -> Dict[str, bool]:
+        rt = self._runtime
+        return {"mic": bool(rt and rt.core.capture_running()),
+                "active": bool(rt and rt.services.pc.active)}
 
     def toggle_avatar(self) -> None:
         """Toggle avatar overlay window."""
@@ -496,12 +512,17 @@ class AstraBridge(DesktopAPI):
     # -----------------------------------------------------------------------
     # Background Workers: Telemetry Pusher, Hotkeys, Tray
     # -----------------------------------------------------------------------
+    def _bind_avatar_controls(self, runtime):
+        runtime.pipeline.avatar_controls = bool(self.avatar_win)
+        runtime.services.pc.show_review = self.dashboard_win.show if self.dashboard_win else None
+
     def start_background_workers(self) -> None:
         if self._runtime is not None:
             return
         from .runtime import Runtime
         runtime = Runtime(core_ffi.streaming_core() if HAS_CORE else None, self._system_event)
         self._voices = runtime.access
+        self._bind_avatar_controls(runtime)
         runtime.start()
         self._runtime = runtime
         if self.window_manager and hasattr(self.window_manager, "overlay"):

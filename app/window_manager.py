@@ -260,6 +260,8 @@ class WindowManager:
         )
 
         # 2. Create Dashboard Window
+        # Only marked title bar surfaces can move the window, never their buttons or inputs.
+        webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True
         dash_url = str(DASHBOARD_HTML.resolve())
         self.dashboard_win = webview.create_window(
             title=dash_cfg.title,
@@ -275,7 +277,7 @@ class WindowManager:
             min_size=dash_cfg.min_size,
             hidden=False,
             frameless=dash_cfg.frameless,
-            easy_drag=dash_cfg.easy_drag,
+            easy_drag=False,  # Older profiles enable dragging from anywhere, including the canvas.
             shadow=True,
             focus=True,
             on_top=dash_cfg.on_top,

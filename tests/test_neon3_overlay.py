@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes as ct
 import sys
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 from pathlib import Path
@@ -80,6 +81,23 @@ class TestOverlayGeometry(unittest.TestCase):
 
 class TestOverlayWin32BindingsAndLifecycle(unittest.TestCase):
     """Verify 64-bit ctypes bindings, thread-safe scheduling, hotkey fallback, and WindowManager anchor API."""
+
+    def test_drag_regions_override_old_dashboard_settings(self):
+        webview = SimpleNamespace(settings={}, create_window=MagicMock(side_effect=[object(), object()]))
+        legacy = replace(window_manager.config.dashboard_window, easy_drag=True)
+        with (
+            patch.object(window_manager, "webview", webview),
+            patch.object(window_manager, "HAS_WEBVIEW", True),
+            patch.object(window_manager.Win32Utils, "get_screen_resolution", return_value=(1920, 1080)),
+            patch.object(window_manager.config, "click_through_on_start", False),
+            patch.object(overlay, "configure_webview_composition"),
+        ):
+            window_manager.WindowManager().create_windows(dashboard_settings=legacy)
+
+        avatar, dashboard = webview.create_window.call_args_list
+        self.assertFalse(avatar.kwargs["easy_drag"])
+        self.assertFalse(dashboard.kwargs["easy_drag"])
+        self.assertTrue(webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"])
 
     @unittest.skipUnless(sys.platform == "win32", "Windows-only ctypes check")
     def test_ctypes_64bit_signatures_configured(self):

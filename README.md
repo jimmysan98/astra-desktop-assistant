@@ -1,6 +1,20 @@
 # Astra Desktop Assistant
 
-**Спринт 1.2 · текущий запуск из исходников** — [run.bat](run.bat) для локальных и облачных голосов или [AstraOffline.bat](AstraOffline.bat) для работы без внешней сети. Для этой версии нужны CPython 3.13 x64 и зависимости [requirements-streaming.txt](requirements-streaming.txt). Ключи добавляются в разделе «Голос». Установленный ранее Astra.exe не обновлён. Подробности в [руководстве](COORDINATION/OFFLINE.md), [контрактах](COORDINATION/CONTRACTS.md) и [отчёте о проверках](COORDINATION/REPORT_LEAD.md). Ниже сохранено описание прежней версии.
+## Установка на Windows (для всех)
+
+1. Скачайте проект: зелёная кнопка **Code → Download ZIP** и распакуйте архив (например, в `C:\Astra`) или выполните `git clone https://github.com/jimmysan98/astra-desktop-assistant.git`.
+2. Дважды щёлкните **`install.bat`**. Установщик сам:
+   - поставит Python 3.13 x64 (через winget или с python.org), Microsoft Visual C++ Redistributable и WebView2 Runtime, если их нет;
+   - создаст `.venv` и установит зависимости из [requirements-streaming.txt](requirements-streaming.txt) (первый раз 5–15 минут, около 2 ГБ);
+   - скачает модели речи, которые не помещаются в GitHub: Silero TTS v5.6 (с проверкой SHA-256) и Vosk small ru 0.22;
+   - создаст ярлык **Astra Assistant** на рабочем столе и в меню «Пуск» и выполнит самопроверку.
+3. Запускайте Astra ярлыком или [run.bat](run.bat). Без интернета — [AstraOffline.bat](AstraOffline.bat).
+
+Требования: Windows 10/11 x64, ~4 ГБ свободного места, интернет на время установки. Повторный запуск `install.bat` безопасен и обновляет зависимости (например, после `git pull`). [uninstall.bat](uninstall.bat) удаляет `.venv`, модели и ярлыки; `uninstall.bat /all` удаляет также настройки и чаты.
+
+Ключи облачных сервисов (DeepSeek, Fish Audio, ElevenLabs, Brave Search) в репозитории нет: каждый вводит свой ключ в настройках приложения, ключ шифруется Windows DPAPI в профиле пользователя. Настройки, чаты и память хранятся в `%USERPROFILE%\.astra_assistant` и в репозиторий не попадают.
+
+В репозитории есть 3D-модель VRM `White_Haired_Girl`, 2.5D-персонаж Kujira ([лицензия и авторы](ui/avatar/assets/characters/CREDITS.md)), голосовые пакеты, wake-word модели, Silero VAD и предсобранное нативное ядро `core/astra_core.pyd` (Rust не нужен; пересборка — [scripts/build_core.ps1](scripts/build_core.ps1)). Голоса и режим без сети описаны в [docs/OFFLINE.md](docs/OFFLINE.md), функции — в [SOURCE_SETUP.md](SOURCE_SETUP.md).
 
 > **A daily-active Windows desktop personal assistant featuring a Rust-backed system core, Python orchestration via pywebview, a Three.js 3D VRM avatar overlay, and a dark neumorphic widget dashboard.**
 > Clean-room implementation referencing the design aesthetic and functional vision of [knice.tech](https://knice.tech/).

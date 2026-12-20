@@ -262,3 +262,128 @@ def test_memory_manage_only_explicit_records(app):
     assert app.api.forget_record("user", last["id"], last["text"]) == {"ok": True}
     assert "error" in app.api.forget_record("user", last["id"], last["text"])
     assert app.api.memory_records()["records"][0]["text"] == "Заметка 10"
+
+
+def test_sql_restart_restores_selected_chat_and_recall_never_executes(app, tmp_path):
+    assert app.api.new_conversation([], "first")
+    app.send("Астра, открой браузер", spoken=True)
+    app.send("сколько времени", mode="game")
+    app.send("запомни, что я люблю джаз")
+    assert app.api.new_conversation([], "second")
+    app.send("выключи звук")
+    # Recreate the services and DB connection, with no browser messages supplied.
+    app.services = app.api._runtime.services = app.pipe.services = app.pipe.llm = desk.AssistantServices(tmp_path)
+    app.pipe.memory = SQLiteMemory(tmp_path / "memory.sqlite")
+    assert "браузер" in app.send("Покажи мои последние запросы")["text"]
+    assert app.api.new_conversation([], "first")
+    assert "браузер" in app.send("что я просил")["text"]
+    assert "сколько времени" in app.send("что я спрашивал", mode="game")["text"]
+    assert app.opened.call_count == 1
+    assert app.api.new_conversation([], "second")
+    assert "выключи звук" in app.send("что я просил")["text"]
+    app.pipe.core.set_mute.assert_called_once_with(True)
+    assert not app.api.new_conversation([], "unknown' OR 1=1")
+    assert app.api.delete_conversation("first")
+    assert "браузер" not in app.send("что я просил раньше")["text"]
+    assert "джаз" in app.send("что ты помнишь обо мне")["text"]
+    assert app.pipe.memory.load_chat("first") == []
+    assert len(app.pipe.memory.load_chat("second")) == 1
+
+
+def test_sql_history_is_local_searchable_beyond_context_and_scoped(app, monkeypatch):
+    monkeypatch.setenv("ASTRA_OFFLINE", "0")
+    app.services.save(profile=dict(desk.DEFAULT, web=True))
+    app.send("Астра, поиск в интернете Байкал", spoken=True)
+    app.wiki.assert_awaited_once_with("Байкал")
+    for i in range(10):
+        app.send(f"найди в интернете город {i}")
+    app.send("ищи Байкал в игре", mode="game")
+    assert len(app.services.recent["chat"]) == 8
+    assert "Байкал" not in str(app.services.recent["chat"])
+    assert app.api.new_conversation()
+    app.wiki.reset_mock()
+    for phrase in ("Астра, найди в истории байкал", "Что я спрашивал про Байкал?", "поиск по чатам Байкал"):
+        result = app.send(phrase, spoken=True)
+        assert "Байкал" in result["text"] and "в игре" not in result["text"]
+        assert "memory_scope" not in result
+    assert "в игре" in app.send("найди в истории Байкал", mode="game")["text"]
+    assert "нет подходящих" in app.send("найди в истории озеро")["text"]  # Answer only.
+    assert "нет подходящих" in app.send('найди в истории " OR *')["text"]
+    latest = app.send("покажи мои запросы")["text"]
+    assert "город 5" in latest and "город 4" not in latest
+    assert latest.index("город 9") < latest.index("город 8")
+    assert not app.services.recent
+    app.wiki.assert_not_called()
+    cloud_ai.stream.assert_not_called()
+
+
+def test_sql_does_not_record_private_turns_previews_or_failed_commands(app, monkeypatch):
+    app.services.save(profile=dict(desk.DEFAULT, memory=False))
+    app.send("Астра, открой браузер", spoken=True)
+    assert "выключена" in app.send("найди в истории браузер")["text"]
+    assert not app.memory.path.exists()
+    app.services.save(profile=dict(desk.DEFAULT, memory=True))
+    app.opened.side_effect = OSError()
+    app.send("открой браузер")
+    asyncio.run(app.pipe.run("preview", 2, text="Тест голоса", speak_only=True))
+    monkeypatch.setattr(desk, "find_files", lambda *_: ["private.txt"])
+    app.send("найди файл private")
+    assert not asyncio.run(app.memory.questions("user"))
+    assert not app.services.recent
+
+
+@pytest.mark.parametrize("phrase,target", [
+    ("открой ножницы", "ms-screenclip:"),
+    ("открой настройки звука", "ms-settings:sound"),
+    ("открой настройки Wi-Fi", "ms-settings:network-wifi"),
+    ("открой настройки блютуз", "ms-settings:bluetooth"),
+    ("открой настройки экрана", "ms-settings:display"),
+    ("открой микшер громкости", "ms-settings:apps-volume"),
+    ("открой настройки принтеров", "ms-settings:printers"),
+])
+def test_new_pc_actions_require_wake_and_never_relaunch_on_recall(app, phrase, target):
+    with pytest.raises(asyncio.CancelledError):
+        app.send(phrase, spoken=True)
+    app.opened.assert_not_called()
+    app.send("Астра, " + phrase, spoken=True)
+    assert app.trace[-2:] == ["drain", ("open", target)]
+    assert phrase in app.send("что я просил")["text"]
+    app.opened.assert_called_once_with(target)
+
+
+def test_windows_tools_use_known_locations_only(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    for phrase, relative in (("диспетчер задач", "System32/taskmgr.exe"),
+                             ("панель управления", "System32/control.exe"),
+                             ("изображения", "Pictures"), ("рабочий стол", "Desktop"),
+                             ("папку музыка", "Music"), ("папку видео", "Videos")):
+        path = tmp_path / relative
+        if path.suffix:
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        else:
+            path.mkdir()
+        app.send("открой " + phrase)
+        app.opened.assert_called_with(str(path))
+    for phrase in ("не делай скриншот", "открой диспетчер задач и браузер",
+                   "открой ms-settings:sound", "открой taskmgr.exe", "открой cmd", "включи музыку"):
+        assert desktop_intents.desktop_command(phrase) is None
+
+
+def test_pc_metrics_are_local(app, monkeypatch):
+    import psutil
+    monkeypatch.setattr(psutil, "cpu_percent", lambda interval: 27)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=4 << 30, total=16 << 30))
+    disk = Mock(return_value=SimpleNamespace(free=125 << 30, total=500 << 30))
+    monkeypatch.setattr(desktop_intents.shutil, "disk_usage", disk)
+    app.pipe.core.get_volume.return_value = 32
+    app.pipe.core.get_mute.return_value = True
+    assert "32%. Звук отключён" in app.send("какая сейчас громкость?")["text"]
+    assert "27%. Свободно 4.0 из 16.0" in app.send("Какая загрузка процессора?")["text"]
+    assert "125.0 из 500.0" in app.send("Сколько свободного места на диске D?")["text"]
+    disk.assert_called_once_with("D:\\")
+    disk.side_effect = OSError()
+    assert "недоступен" in app.send("сколько места на диске си")["text"]
+    cloud_ai.stream.assert_not_called()
+    app.opened.assert_not_called()

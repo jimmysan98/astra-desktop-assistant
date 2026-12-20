@@ -220,6 +220,22 @@ struct Segmenter {
     last_voice: Option<Instant>,
 }
 impl Segmenter {
+    fn activity(
+        &self,
+        voiced: bool,
+        rms: f32,
+        now: Instant,
+        meter_at: &mut Instant,
+    ) -> (bool, Option<f32>) {
+        let started = voiced && self.speech.is_empty();
+        // A speech onset must get through even between two volume updates.
+        if now < *meter_at {
+            return (started, None);
+        }
+        *meter_at = now + Duration::from_millis(125);
+        (started, Some((rms * 10.0).clamp(0.0, 1.0)))
+    }
+
     fn ingest(&mut self, x: &[f32], voice: bool) -> Option<(Vec<u8>, f64)> {
         if voice {
             if self.speech.is_empty() {
@@ -355,6 +371,7 @@ fn capture(
     let mut down = Downsample::default();
     let mut window = Vec::with_capacity(WINDOW);
     let mut segment = Segmenter::default();
+    let mut meter_at = Instant::now();
     stream.play().map_err(err)?;
     let _ = ready.send(());
     while !stop.load(Acquire) {
@@ -396,6 +413,16 @@ fn capture(
                 };
             DUCK.store(candidate && epoch != 0, Release);
             let voiced = candidate && (epoch == 0 || rms > (reference * 0.35).max(0.018));
+            let (started, level) = segment.activity(voiced, rms, Instant::now(), &mut meter_at);
+            if started {
+                ws_hub::signal("speech.start");
+            }
+            if let Some(level) = level {
+                ws_hub::event(
+                    json!({"type":"mic.level","level":level,"speech":voiced}),
+                    Vec::new(),
+                );
+            }
             if voiced && epoch != 0 && cancel(epoch) {
                 ws_hub::event(json!({"type":"barge_in","epoch":epoch}), Vec::new());
             }
@@ -673,6 +700,21 @@ fn play(stop: Arc<AtomicBool>, ready: Sender<()>, rx: Receiver<Write>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn avatar_meter_does_not_delay_voice_takeover() {
+        let mut s = Segmenter::default();
+        let now = Instant::now();
+        let mut next = now;
+        assert_eq!(s.activity(false, 0.0, now, &mut next), (false, Some(0.0)));
+        assert_eq!(s.activity(true, 0.4, now, &mut next), (true, None));
+        s.ingest(&[0.4; WINDOW], true);
+        assert_eq!(s.activity(true, 0.4, now, &mut next), (false, None));
+        assert_eq!(
+            s.activity(true, 0.4, now + Duration::from_millis(125), &mut next),
+            (false, Some(1.0))
+        );
+    }
+
     #[test]
     fn preroll_and_endpoint() {
         let mut s = Segmenter::default();

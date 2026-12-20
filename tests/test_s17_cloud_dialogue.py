@@ -29,6 +29,7 @@ def test_cloud_remembers_questions_and_reopens_only_selected_thread(runtime_harn
         return json.dumps(h.sse.requests[-1].body, ensure_ascii=False)
 
     first = "Обсудим вулкан Этна"
+    assert h.api.new_conversation([], "etna")
     send(first, "task")
     send("А какая у него высота?")
     send("Объясни короче", "code")
@@ -40,6 +41,10 @@ def test_cloud_remembers_questions_and_reopens_only_selected_thread(runtime_harn
     assert h.api.new_conversation([{"scope": "user", "question": first, "answer": "Реплика 1"}])
     request = send("Давай продолжим")
     assert first in request and "Везувий" not in request and "Начинаем игру" not in request
+    assert h.api.new_conversation([], "etna")
+    request = send("Напомни высоту")
+    assert first in request and "Реплика 4" in request
+    assert "Везувий" not in request and "Начинаем игру" not in request
 
 
 def test_deepseek_voice_command_search_and_followup_over_wire(runtime_harness, monkeypatch):

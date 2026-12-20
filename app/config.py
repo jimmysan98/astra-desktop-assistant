@@ -109,7 +109,7 @@ DEFAULT_DASHBOARD_WINDOW = WindowSettings(
     transparent=False,
     on_top=False,
     resizable=True,
-    easy_drag=True,
+    easy_drag=False,
 )
 
 

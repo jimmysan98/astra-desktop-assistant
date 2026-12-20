@@ -54,11 +54,15 @@ test('White · fitted lap, repeated pose changes, head gestures and disposal',
       if (rgba[at+3]>220 && rgba[at]<100) covered++;
       count++;
     }
-    return {hit,stable,restored,changed:fit!==original,coverage:covered/count};
+    const wrist = side => vrmWrist(side).getWorldPosition(head.position.clone()).project(v.camera).x;
+    function vrmWrist(side) { return v.vrm.humanoid.getNormalizedBoneNode(side + 'Hand'); }
+    return {hit,stable,restored,changed:fit!==original,coverage:covered/count,
+      separation: Math.abs(wrist('left') - wrist('right'))};
   };
   const result = await evaluate('('+inspect.toString()+')()');
   await shot('white-sit');
   assert.equal(result.changed, true);
+  assert.ok(result.separation > .22, JSON.stringify(result));
   assert.ok(result.coverage>.97, JSON.stringify(result));
   assert.ok(result.hit && result.stable && result.restored, JSON.stringify(result));
   assert.equal(await evaluate('whiteTest.dispose(); whiteTest.vrm===null && whiteTest.seat===null'), true);

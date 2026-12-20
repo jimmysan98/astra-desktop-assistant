@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import sys
+import threading
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -63,6 +64,77 @@ def test_overlap_cues_memory_and_timings():
     assert events(p)[-1]["text"] == "Привет! Как дела?"
     assert any(e.get("gesture") == "wave" for e in events(p))
     p.memory.add.assert_awaited_once_with("Пользователь: Скажи привет\nАстра: Привет! Как дела?", "game")
+
+
+def test_baya_prepares_next_clause_during_playback_in_order():
+    p = engine()
+    playing = threading.Event()
+    next_ready = threading.Event()
+    overlap = []
+
+    async def speak(text, emotion, voice):
+        assert voice == "baya"
+        if text == "Первая.":
+            yield PcmChunk(b"\x01" * 1920, 24000)
+        else:
+            assert text == "Вторая."
+            assert await asyncio.to_thread(playing.wait, 2)
+            next_ready.set()
+            yield PcmChunk(b"\x02" * 960, 24000)
+
+    def write(epoch, block, rate):
+        if not playing.is_set():
+            playing.set()
+            overlap.append(next_ready.wait(2))
+        return True
+
+    p.tts.synthesize_stream = speak
+    p.core.write_pcm.side_effect = write
+    t = asyncio.run(p.run("baya", 1, text="Первая. Вторая.", voice="baya", speak_only=True))
+    assert t.status == "ok" and overlap == [True]
+    assert [c.args[1] for c in p.core.write_pcm.call_args_list] == [
+        b"\x01" * 960, b"\x01" * 960, b"\x02" * 960,
+    ]
+
+
+@pytest.mark.parametrize("failure", ["cancel", "device", "synthesis"])
+def test_local_buffer_closes_on_interruption_without_hanging(failure):
+    p = engine()
+    closed = []
+    text = "Длинная фраза. " * 12
+
+    async def speak(*_):
+        try:
+            if failure == "synthesis":
+                yield PcmChunk(bytes(960), 24000)
+                raise RuntimeError("synthesis failed")
+            # More than the buffer holds. Playback must interrupt the blocked writer.
+            yield PcmChunk(bytes(960 * 200), 24000)
+            closed.append("exhausted")
+        finally:
+            closed.append("closed")
+
+    p.tts.synthesize_stream = speak
+    if failure == "device":
+        p.core.write_pcm.side_effect = OSError("device failed")
+    elif failure == "cancel":
+        p.core.write_pcm.return_value = False
+
+    async def run():
+        async with asyncio.timeout(3):
+            turn = p.run("failure", 2, text=text, voice="baya", speak_only=True)
+            if failure == "cancel":
+                with pytest.raises(asyncio.CancelledError):
+                    await turn
+            else:
+                t = await turn
+                assert t.status == ("partial_audio" if failure == "synthesis" else "text_only")
+                assert events(p)[-1]["text"] == text.strip()
+        assert closed == ["closed"]
+
+    asyncio.run(run())
+    assert p.core.write_pcm.call_count == 1
+    p.core.cancel_playback.assert_called_once_with(2)
 
 
 @pytest.mark.parametrize("mode", ["preview", "early", "partial"])

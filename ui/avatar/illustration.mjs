@@ -20,7 +20,15 @@ export function oval(ctx, x, y, rx, ry, fill, angle = 0) {
 
 export function drawHand(ctx, x, y, side, rotation) {
   ctx.save(); ctx.translate(x,y); ctx.rotate(rotation); ctx.scale(side,1);
-  shape(ctx,'M-10 -13 Q-13 8 -15 14 L-17 29 Q-16 33 -12 30 L-6 19 L-2 37 Q2 44 4 38 L4 30 L9 43 Q12 45 14 42 L13 35 L18 41 Q23 42 21 35 L15 20 L25 33 Q29 35 28 30 Q23 14 12 5 L9 -13Z',
-    ramp(ctx,-16,22,['#e9aca5','#ffe6dd','#fff3ec','#f4c4bd']),'#734c5f',1.7);
+  // An open contour blends into the forearm. The fingers taper together
+  // instead of spreading away from the wrist in a permanent wave.
+  shape(ctx,'M-10 -5 C-10 5 -14 8 -14 15 L-15 23 C-15 27 -12 27 -10.5 24 L-7 16 ' +
+    'C-7 22 -6 30 -4 36 C-3 40 1 40 1 36 L0 25 L3 39 C4 43 8 42 8 38 L6 24 ' +
+    'L10 36 C11 40 15 39 14 35 L11 21 L16 30 C18 33 21 31 20 28 ' +
+    'C18 22 15 17 14 12 C12 5 10 2 10 -5',
+    ramp(ctx,-14,20,['#efb8b0','#ffe4da','#fff1eb','#f9d5cc']),'#895968',1.05);
+  shape(ctx,'M-11 10 Q-9 15 -7 16 L-10 21 Q-9 16 -11 10 M-4 18 Q6 21 13 16 Q7 23 -4 18',
+    '#d9827738',null);
+  shape(ctx,'M-6 8 Q-2 4 4 5 M3 23 L5 32 M-4 23 L-3 30',null,'#fff9f4bb',1.2);
   ctx.restore();
 }

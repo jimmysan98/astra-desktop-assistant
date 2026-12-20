@@ -743,15 +743,19 @@ function initFlowEditor() {
       title.textContent = node.title;
 
       selectBtn.append(badge, title);
-      selectBtn.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0) return;
+      // Ports and the delete button handle their own gestures and stop propagation.
+      let dragged = false;
+      card.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0 || !event.isPrimary) return;
         event.stopPropagation();
+        dragged = false;
         if (state.connecting) {
           if (node.type !== 'trigger') completeConnection(node.id);
           else cancelConnection();
           return;
         }
         const point = clientToCanvas(event.clientX, event.clientY);
+        card.setPointerCapture(event.pointerId);
         state.draggingNode = {
           nodeId: node.id,
           cardEl: card,
@@ -760,15 +764,17 @@ function initFlowEditor() {
           startClientY: event.clientY,
           offsetX: point.x - node.position.x,
           offsetY: point.y - node.position.y,
-          originX: node.position.x,
-          originY: node.position.y,
+          autoFit: state.canvas.autoFit,
           moved: false,
-          snapshotBefore: snapshot(),
         };
       });
-      selectBtn.addEventListener('click', (event) => {
+      card.addEventListener('pointerup', () => {
+        // Pointer capture also produces a click after a drag. Keep keyboard activation.
+        dragged = state.draggingNode?.moved;
+      });
+      card.addEventListener('click', (event) => {
         event.stopPropagation();
-        if (state.connecting) return;
+        if (state.connecting || (dragged && event.detail > 0)) return;
         state.selectedNodeId = node.id;
         state.selectedEdgeKey = null;
         renderAll();
@@ -1540,6 +1546,7 @@ function initFlowEditor() {
     if (state.draggingNode && event.pointerId === state.draggingNode.pointerId) {
       const drag = state.draggingNode;
       if (!drag.moved && Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY) > 4) {
+        drag.snapshotBefore = snapshot();
         drag.moved = true;
         state.canvas.autoFit = false;
       }
@@ -1564,7 +1571,7 @@ function initFlowEditor() {
     }
   });
 
-  window.addEventListener('pointerup', (event) => {
+  function finishPointer(event) {
     if (state.panning && event.pointerId === state.panning.pointerId) {
       els.viewport.releasePointerCapture?.(event.pointerId);
       delete els.viewport.dataset.dragging;
@@ -1573,7 +1580,12 @@ function initFlowEditor() {
     if (state.draggingNode && event.pointerId === state.draggingNode.pointerId) {
       const drag = state.draggingNode;
       state.draggingNode = null;
-      if (drag.moved) {
+      if (drag.moved && event.type === 'pointercancel') {
+        const node = state.flow.nodes.find(entry => entry.id === drag.nodeId);
+        if (node) node.position = drag.snapshotBefore.nodes.find(entry => entry.id === drag.nodeId).position;
+        state.canvas.autoFit = drag.autoFit;
+        renderAll();
+      } else if (drag.moved) {
         state.undo.push(drag.snapshotBefore);
         if (state.undo.length > MAX_HISTORY) state.undo.shift();
         state.redo.length = 0;
@@ -1582,6 +1594,10 @@ function initFlowEditor() {
       }
     }
     if (state.connecting && state.connecting.pointerId === event.pointerId) {
+      if (event.type === 'pointercancel') {
+        cancelConnection();
+        return;
+      }
       const wasDrag = state.connecting.moved;
       state.connecting.pointerId = null;
       if (wasDrag) {
@@ -1595,7 +1611,9 @@ function initFlowEditor() {
         }
       }
     }
-  });
+  }
+  window.addEventListener('pointerup', finishPointer);
+  window.addEventListener('pointercancel', finishPointer);
 
   els.viewport.addEventListener('wheel', (event) => {
     event.preventDefault();

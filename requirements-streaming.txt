@@ -17,6 +17,16 @@ edge-tts>=7.3.1,<8
 imageio-ffmpeg>=0.6,<1
 pyinstaller>=6.13,<7
 
+Pillow>=11.3,<14
+pypdf>=6,<9
+defusedxml>=0.7,<1
+winrt-Windows.Media.Ocr>=3.2,<4
+winrt-Windows.Graphics.Imaging>=3.2,<4
+winrt-Windows.Globalization>=3.2,<4
+winrt-Windows.Foundation>=3.2,<4
+winrt-Windows.Foundation.Collections>=3.2,<4
+winrt-Windows.Storage.Streams>=3.2,<4
+
 # Optional local models, install before freezing when their files are present.
 # python -m pip install "faster-whisper>=1.1.1"
 # Chatterbox needs a compatible torch/torchaudio pair and a supported CUDA GPU.

@@ -79,7 +79,7 @@ export async function initPreferences(api) {
         <label>Характер Астры<textarea id="pf-persona" placeholder="Отвечай кратко, с лёгкой иронией. Обращайся на ты." rows="3" maxlength="1000"></textarea></label>
         <label><input id="pf-memory" type="checkbox"> Использовать память для ответов</label>
         <p>Астра учитывает до 8 последних вопросов и ответов выбранного чата. Игровой режим хранит отдельный контекст. Скажите «Запомни, что я люблю джаз», чтобы сохранить запись и для других чатов.</p>
-        <p>История чатов остаётся на устройстве. При включённой памяти облачная модель получает контекст и подходящие записи. Чат можно удалить в его заголовке.</p>
+        <p>Вопросы и выполненные команды сохраняются в SQLite на компьютере. Скажите «Покажи мои последние запросы» или «Найди в истории Байкал». При включённой памяти облачная модель получает контекст выбранного чата и подходящие заметки. Удалить чат можно в его заголовке.</p>
         <details id="pf-records" hidden>
           <summary>Что запомнила Астра</summary>
           <label>Записи<select id="pf-record-scope"><option value="user">Обычные чаты</option><option value="game">Игровой режим</option></select></label>
@@ -140,6 +140,10 @@ export async function initPreferences(api) {
             <p role="status" id="pf-catalog-note"></p>
           </div>
           <label id="pf-manual">Модель чата<input id="pf-model" maxlength="256" spellcheck="false" autocomplete="off" placeholder="Выберите из каталога или введите ID модели"></label>
+          <div id="pf-deepseek-pc" class="pref-row" hidden>
+            <button class="clay-btn" type="button" id="pf-flash">Выбрать deepseek-flash</button>
+            <p>Для управления ПК Flash видит снимки выбранного окна после вашего разрешения. Другим моделям DeepSeek Астра передаёт распознанный текст с координатами.</p>
+          </div>
           <div id="pf-list" hidden>
             <input type="search" id="pf-filter" autocomplete="off" aria-label="Поиск моделей" placeholder="Найти модель по названию">
             <div id="pf-catalog" role="group" aria-label="Модели провайдера"></div>
@@ -311,6 +315,7 @@ export async function initPreferences(api) {
     }
     const local = activeProvider === 'none';
     el('cloud').hidden = local || offline;
+    el('deepseek-pc').hidden = offline || activeProvider !== 'deepseek';
     el('local').hidden = !local || offline;
     el('secret').value = '';
     el('model').value = local ? '' : drafts.get(activeProvider) ??
@@ -325,6 +330,12 @@ export async function initPreferences(api) {
     status('');
   };
   el('filter').oninput = filterCatalog;
+  el('flash').onclick = () => {
+    if (offline || provider() !== 'deepseek') return;
+    el('model').value = 'deepseek-flash';
+    markModel();
+    status('Выбран DeepSeek Flash. Сохраните профиль, чтобы применить модель.');
+  };
   el('model').oninput = () => { markModel(); status(''); };
   let listening = false, micError = '', level = 0, speaking = false, stateText = '';
   let defaultDevice = '', availableDevices = [], micRaf = null;
@@ -392,7 +403,7 @@ export async function initPreferences(api) {
     const name = el('wake_name').value.trim() || 'Астра';
     el('example').textContent = el('wake_only').checked ?
       'Начните с имени. Например, «' + name + ', открой браузер» или «' + name + ', найди информацию о Байкале».' :
-      'В чате можно говорить сразу. Для запуска назовите имя. Например, «' + name + ', открой браузер» или «' + name + ', хочу играть».';
+      'Можно говорить сразу, например «Сделай скрин» или «Что на экране?». Для запуска назовите имя, например «' + name + ', открой браузер».';
     micStatus();
   }
   el('wake_name').oninput = el('wake_only').onchange = showExample;

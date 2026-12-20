@@ -6,17 +6,15 @@ const smoothstep = (value) => value * value * (3 - 2 * value);
 export const SEAT_RATIO = 0.64;
 export const LYING_RATIO = 0.72;
 
-// Share the contact geometry between the native overlay and the model tab.
-// Move the pointer surface along with the art. Only transparent space may
-// extend below the screen, and uploaded models have unknown bounds.
+// Keep the hem on the actual bar. Fit the dangling legs by scaling the whole
+// figure around that contact point, including its pointer surface.
 export function positionTaskbarSeat(container, model, seatLift) {
   const lift = Number.isFinite(seatLift) ? Math.min(1 - SEAT_RATIO, Math.max(0, seatLift)) : 0;
-  const margin = model === 'kujira' ? .12 : model === 'white-haired-girl' ? .03 : 0;
-  const offset = Math.min(lift, margin);
-  container.style.setProperty('--figure-offset', offset * 100 + '%');
-  container.style.setProperty('--perch-top', (SEAT_RATIO + offset) * 100 + '%');
-  container.style.setProperty('--perch-height', (lift - offset) * 100 + '%');
-  container.toggleAttribute('data-perch', lift > offset);
+  const drop = model === 'kujira' ? .222 : model === 'white-haired-girl' ? .302 : 1 - SEAT_RATIO;
+  const scale = Math.min(1, (1 - SEAT_RATIO - lift) / drop);
+  container.style.setProperty('--figure-offset', lift * 100 + '%');
+  container.style.setProperty('--seat-origin', SEAT_RATIO * 100 + '%');
+  container.style.setProperty('--seat-scale', String(scale));
   return SEAT_RATIO + lift;
 }
 

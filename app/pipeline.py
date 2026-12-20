@@ -14,8 +14,12 @@ from typing import Any, Callable
 
 from .action_targets import CommandLaunch
 from .contracts import LLMRouter, MemoryStore, STTProvider, TTSProvider
+from .desktop_intents import pc_status
+from .dialogue_memory import LocalReply
 from .providers.ru_commands import parse_volume
 from .providers.fish_audio import FishError
+from .voice_access import LOCAL, offline
+from . import attachments
 
 log = logging.getLogger("astra.pipeline")
 MODES = ("chat", "task", "code", "game")
@@ -115,9 +119,17 @@ def local_action(text: str, core: Any, *, allow_default_wake: bool = True) -> st
         s = re.sub(r"^(астра|джарвис|astra|jarvis)[,\s]+", "", s)
     s = s.strip(" .!?")
     if s in {"который час", "сколько времени", "сколько сейчас времени"}:
-        return datetime.now().strftime("Сейчас %H:%M.")
+        return LocalReply(datetime.now().strftime("Сейчас %H:%M."))
     if allow_default_wake and s in {"астра", "джарвис"}:
         return "Слушаю."
+    if s in {"команды пк", "покажи команды пк", "как управлять компьютером", "что ты умеешь на пк"}:
+        from .pc_control import HELP
+        return ("Попробуйте «открой диспетчер задач», «открой настройки звука», «открой изображения» "
+                "или «сделай скриншот». Снимок появится в чате. "
+                "Ещё можно спросить «Какая загрузка процессора?» или «Сколько места на диске C?» " + HELP)
+    status = pc_status(s, core)
+    if status is not None:
+        return status
     pct = parse_volume(text, allow_default_wake=allow_default_wake)
     if pct is not None:
         core.set_volume(pct)
@@ -134,7 +146,7 @@ def local_action(text: str, core: Any, *, allow_default_wake: bool = True) -> st
             return "Плеер не принял команду."
     else:
         return None
-    return "Готово."
+    return LocalReply("Готово.")
 
 
 def _gain(pcm, volume):
@@ -145,20 +157,74 @@ def _gain(pcm, volume):
     return array("h", (int(s * volume / 100) for s in samples)).tobytes()
 
 
+async def _queued(queue):
+    while True:
+        try:
+            item = await queue.get()
+        except asyncio.QueueShutDown:
+            return
+        yield item
+
+
+async def _prefetch_pcm(blocks):
+    # Up to 1.2 s of 20 ms blocks across clause boundaries, with no startup wait.
+    ready = asyncio.Queue(maxsize=60)
+
+    async def fill():
+        try:
+            async with aclosing(blocks):
+                async for block in blocks:
+                    await ready.put(block)
+        finally:
+            ready.shutdown()
+
+    task = asyncio.create_task(fill())
+    try:
+        async for block in _queued(ready):
+            yield block
+        # Surface synthesis errors only after already generated speech has played.
+        await task
+    finally:
+        if not task.done() and not task.cancelling():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 class Pipeline:
     def __init__(self, core: Any, stt: STTProvider, tts: TTSProvider, llm: LLMRouter,
                  memory: MemoryStore, fast_path: Callable = local_action, *, services=None):
         self.services = services
         self.core, self.stt, self.tts = core, stt, tts
         self.llm, self.memory, self.fast_path = llm, memory, fast_path
+        self._streaming = {}
+        self.avatar_controls = False
+        self._pc_runs = 0
+
+    def remember_interrupted(self, epoch):
+        """Snapshot visible output before a new turn starts, even during audio drain."""
+        pending = self._streaming.pop(epoch, None)
+        if pending:
+            mode, text, parts, thread_id, files = pending
+            partial = "".join(parts).strip()
+            if partial:
+                self.services.remember_turn(mode, text, partial + " [Ответ прерван пользователем]",
+                                            thread_id, files=files)
 
     def emit(self, event_type: str, **payload):
         self.core.publish(json.dumps({"v": 1, "type": event_type, **payload}, ensure_ascii=False))
+        if self.avatar_controls and event_type in {"mic.state", "mic.level"}:
+            # The avatar connection is read-only. Mirror only the volume and on/off state.
+            if event_type == "mic.level":
+                self.emit("avatar.overlay", controls={"level": payload.get("level", 0)})
+            elif "running" in payload:
+                self.emit("avatar.overlay", controls={"mic": bool(payload["running"])})
 
     async def run(self, turn_id: str, epoch: int, *, text: str = "", pcm: bytes = b"",
                   vad_ms: float | None = None, mode: str = "chat", voice: str = "auto",
                   speak_only: bool = False, transcript=None, recognized_ms=None,
-                  thread_id: str | None = None, launch: CommandLaunch | None = None) -> Timings:
+                  thread_id: str | None = None, launch: CommandLaunch | None = None,
+                  files: tuple[attachments.Attachment, ...] = (),
+                  pc_cancelled: Callable[[], bool] | None = None) -> Timings:
         t = Timings(turn_id, vad_ms=vad_ms)
         started = perf_counter() - ((vad_ms or 0) + (recognized_ms or 0)) / 1000
         phrases = asyncio.Queue(maxsize=4)
@@ -169,6 +235,7 @@ class Pipeline:
         chunks, cues = Clauses(), CueParser()
         if thread_id is None and self.services:
             thread_id = self.services.thread_id
+        chat_id = self.services.chat_id if self.services else None
         memory_on = self.services is None or self.services.profile["memory"]
         microphone = bool(pcm) or recognized_ms is not None
         offered_query = None
@@ -207,14 +274,11 @@ class Pipeline:
                 for part in chunks.feed("", True):
                     await phrases.put((part, emotion))
 
-        async def synthesize():
-            nonlocal last_rate
-            disabled = False
+        async def render_blocks():
             selected = voice
-            while (item := await phrases.get()) is not None:
-                if disabled or (self.services and not self.services.profile["volume"]):
+            async for clause, mood in _queued(phrases):
+                if self.services and not self.services.profile["volume"]:
                     continue
-                clause, mood = item
                 sent = perf_counter()
                 async def audio():
                     nonlocal selected
@@ -231,41 +295,49 @@ class Pipeline:
                         async with aclosing(self.tts.synthesize_stream(clause, mood, selected)) as stream:
                             async for chunk in stream:
                                 yield chunk
-                try:
-                    async with aclosing(audio()) as stream:
-                        async for chunk in stream:
-                            if t.tts_ttfa_ms is None:
-                                t.tts_ttfa_ms = elapsed(sent)
-                            step = (chunk.sample_rate // 50) * 2
-                            for offset in range(0, len(chunk.pcm), step):
-                                block = chunk.pcm[offset:offset+step]
-                                if self.services:
-                                    block = _gain(block, self.services.profile["volume"])
-                                ok = await asyncio.to_thread(
-                                    self.core.write_pcm, epoch, block, chunk.sample_rate
-                                )
-                                if not ok:
-                                    raise asyncio.CancelledError
-                                last_rate = chunk.sample_rate
-                                if t.total_ms is None:
-                                    t.total_ms = elapsed(started)
-                except Exception as exc:
-                    disabled = True
-                    self.core.cancel_playback(epoch)
-                    log.warning("TTS failure id=%s kind=%s", turn_id, type(exc).__name__)
-                    emit("warning", message=str(exc) if isinstance(exc, FishError) else
-                         "Озвучка недоступна. Проверьте голос и устройство вывода.")
-            return disabled
+                async with aclosing(audio()) as stream:
+                    async for chunk in stream:
+                        if t.tts_ttfa_ms is None:
+                            t.tts_ttfa_ms = elapsed(sent)
+                        step = (chunk.sample_rate // 50) * 2
+                        for offset in range(0, len(chunk.pcm), step):
+                            yield chunk.pcm[offset:offset+step], chunk.sample_rate
+
+        async def synthesize():
+            nonlocal last_rate
+            blocks = render_blocks()
+            if voice in LOCAL:
+                blocks = _prefetch_pcm(blocks)
+            try:
+                async with aclosing(blocks):
+                    async for block, rate in blocks:
+                        if self.services:
+                            block = _gain(block, self.services.profile["volume"])
+                        if not await asyncio.to_thread(self.core.write_pcm, epoch, block, rate):
+                            raise asyncio.CancelledError
+                        last_rate = rate
+                        if t.total_ms is None:
+                            t.total_ms = elapsed(started)
+            except Exception as exc:
+                self.core.cancel_playback(epoch)
+                log.warning("TTS failure id=%s kind=%s", turn_id, type(exc).__name__)
+                emit("warning", message=str(exc) if isinstance(exc, FishError) else
+                     "Озвучка недоступна. Проверьте голос и устройство вывода.")
+                # Let text generation finish even if the audio device failed.
+                async for _ in _queued(phrases):
+                    pass
+                return True
+            return False
 
         async def produce():
-            nonlocal text, launch, offered_query
+            nonlocal text, launch, offered_query, files, memory_on
             check_thread()
             if mode not in MODES:
                 raise ValueError("Unknown mode")
             if recognized_ms is not None:
                 t.stt_ms = recognized_ms
             if pcm:
-                if self.services:
+                if self.services and self.core.capture_running():
                     emit("mic.state", running=True, message="Распознаю речь…")
                 stt_start = perf_counter()
                 try:
@@ -285,12 +357,74 @@ class Pipeline:
                 check_thread()
             if not text.strip():
                 raise ValueError("Empty transcript")
+            pc_query = None
+            if self.services and not speak_only and not files:
+                _, line = self.services.addressed(text)
+                pc_query = self.services.pc_query(line)
+            if pc_query is not None and pc_cancelled is not None and pc_cancelled():
+                raise asyncio.CancelledError
             if microphone:
-                if self.services and not self.services.accepts_speech(text):
-                    emit("mic.state", running=True, message="Жду обращения по имени")
+                # A buffered utterance may finish recognition after the user pressed Stop.
+                if pc_query is not None and not self.core.capture_running():
                     raise asyncio.CancelledError
-                emit("chat.user", text=text)
-            if speak_only:
+                if self.services and not self.services.accepts_speech(text):
+                    if self.core.capture_running():
+                        emit("mic.state", running=True, message="Жду обращения по имени")
+                    raise asyncio.CancelledError
+                emit("chat.user", text=text, **({"local_preview": True} if pc_query is not None else {}))
+            if pc_query is not None:
+                # This branch has no chat history, search, command parsing of replies or cloud TTS.
+                memory_on = False
+                if isinstance(pc_query, LocalReply):
+                    reply = str(pc_query)
+                else:
+                    if pc_cancelled is not None and pc_cancelled():
+                        raise asyncio.CancelledError
+                    self._pc_runs += 1
+                    if self.avatar_controls:
+                        self.emit("avatar.overlay", controls={"active": True})
+                    try:
+                        reply = await self.services.pc.run(pc_query, self.services, thread_id, emit,
+                                                           microphone=microphone)
+                    finally:
+                        self._pc_runs -= 1
+                        if self.avatar_controls:
+                            self.emit("avatar.overlay", controls={"active": self.services.pc.active or self._pc_runs > 0})
+                check_thread()
+                answer.append(reply)
+                emit("chat.delta", text=reply, local_preview=True)
+                if microphone:
+                    spoken = reply if voice in LOCAL and len(reply) < 220 else "Результат в чате."
+                    await phrases.put((spoken, "neutral"))
+                phrases.shutdown()
+                return False
+            local_speech = "Файл прочитан. Результат в чате."
+            capture = False
+            if self.services and not speak_only and not files:
+                # accepts_speech already applied the configured wake mode above.
+                capture = attachments.screen_request(line)
+            if capture:
+                from .assistant_services import AssistantError
+                try:
+                    shot = await asyncio.to_thread(attachments.screenshot)
+                except Exception:
+                    raise AssistantError("Не удалось сделать снимок экрана.") from None
+                check_thread()
+                files = (shot,)
+                token = self.services.attachments.put(thread_id, shot)
+                emit("chat.screen", token=token)
+            if files:
+                local_only = (offline() or self.services.profile["provider"] == "none"
+                              or (capture and not self.services.screen_cloud))
+                if local_only:
+                    memory_on = False
+                reply = attachments.local_summary(files) if local_only else None
+                if capture and local_only:
+                    reply = attachments.screen_summary(shot)
+                    local_speech = reply if voice in LOCAL else "Снимок готов. Результат в чате."
+                    if not offline():
+                        reply += " Для подробного анализа включите облачный разбор экрана в меню «Плюс»."
+            elif speak_only:
                 reply = text
             else:
                 local_start = perf_counter()
@@ -306,7 +440,7 @@ class Pipeline:
             if launch and reply:
                 emit("avatar.cue", emotion="happy", gesture="none")
             suffix = ""
-            if reply is None and self.services:
+            if reply is None and self.services and not files:
                 from .assistant_services import SearchOffer
                 try:
                     tool = await self.services.tools(text, emit, self.memory, scope)
@@ -317,7 +451,14 @@ class Pipeline:
             summarize = (search_items and self.services is self.llm
                          and self.services.profile["provider"] != "none")
             if reply is not None and not summarize:
-                await ingest(reply)
+                if files:
+                    # Never interpret OCR as avatar cues or pass local screen text to cloud speech.
+                    answer.append(reply)
+                    emit("chat.delta", text=reply, local_preview=True)
+                    for part in chunks.feed(local_speech, True):
+                        await phrases.put((part, "neutral"))
+                else:
+                    await ingest(reply)
             else:
                 try:
                     lookup = self.memory.search
@@ -330,6 +471,8 @@ class Pipeline:
                 check_thread()
                 llm_start = perf_counter()
                 ids = dict(turn_id=turn_id, thread_id=thread_id) if self.services is self.llm else {}
+                if files:
+                    ids["files"] = files
                 if summarize:
                     ids["sources"] = search_items
                 from .assistant_services import AssistantError
@@ -340,6 +483,8 @@ class Pipeline:
                                 continue
                             if t.llm_ttft_ms is None:
                                 t.llm_ttft_ms = elapsed(llm_start)
+                                if memory_on and self.services:
+                                    self._streaming[epoch] = (mode, text, answer, thread_id, files)
                             await ingest(delta)
                 except AssistantError:
                     if not summarize or t.llm_ttft_ms is not None:
@@ -352,13 +497,13 @@ class Pipeline:
                 emit("chat.delta", text=suffix)
             if not "".join(answer).strip() and not launch:
                 raise ValueError("Empty response")
-            await phrases.put(None)
-            return reply is None
+            phrases.shutdown()
+            return reply is None or (isinstance(reply, LocalReply) and self.services is not None)
 
         producer = asyncio.create_task(produce())
         consumer = asyncio.create_task(synthesize())
         try:
-            conversational, audio_failed = await asyncio.gather(producer, consumer)
+            completed_request, audio_failed = await asyncio.gather(producer, consumer)
             check_thread()
             result = "".join(answer).strip()
             successful_launch = False
@@ -385,16 +530,21 @@ class Pipeline:
                         emit("chat.delta", text=extra)
                     if message != "Готово.":
                         emit("warning", message=message)
+            self._streaming.pop(epoch, None)
             remembered = False
             # Never remember a preview, a cancelled/failed launch, file paths, or an echo
             # of a previous answer. A recall must not replace the turn it is about.
-            if memory_on and (conversational or search_items or successful_launch):
-                remembered = not self.services or self.services.remember_turn(mode, text, result, thread_id)
-            if conversational and remembered:
+            if memory_on and not speak_only and (completed_request or search_items or successful_launch):
+                remembered = not self.services or self.services.remember_turn(mode, text, result, thread_id, files=files)
+            if remembered:
                 try:
-                    await self.memory.add(f"Пользователь: {text}\nАстра: {result}", scope)
+                    if self.services and hasattr(type(self.memory), "add_turn"):
+                        await self.memory.add_turn(chat_id, scope, text, result)
+                    elif completed_request:
+                        await self.memory.add(f"Пользователь: {text}\nАстра: {result}", scope)
                 except Exception:
                     emit("warning", message="Не удалось сохранить диалог.")
+                check_thread()
             t.status = "text_only" if t.total_ms is None else "partial_audio" if audio_failed else "ok"
             extra = {}
             if remembered and self.services:
@@ -404,6 +554,7 @@ class Pipeline:
             emit("voice.done" if speak_only else "chat.done", text=result, cancelled=False, **extra)
         except asyncio.CancelledError:
             cancelled.set()
+            self.remember_interrupted(epoch)
             t.status = "cancelled"
             self.core.cancel_playback(epoch)
             raise
@@ -420,14 +571,28 @@ class Pipeline:
                     message = str(exc)
             emit("error", message=message)
         finally:
+            self._streaming.pop(epoch, None)
             for task in (producer, consumer):
                 if not task.done() and not task.cancelling():
                     task.cancel()
-            await asyncio.gather(producer, consumer, return_exceptions=True)
+            re_raise_cancel = False
+            for task in (producer, consumer):
+                while not task.done():
+                    try:
+                        await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        if asyncio.current_task().cancelling():
+                            re_raise_cancel = True
+                        else:
+                            break
+                    except BaseException:
+                        break
             # The consumer can stop before the producer has closed its HTTP stream.
             # Publish the terminal event only when both have settled.
             if t.status == "cancelled":
                 emit("voice.done" if speak_only else "chat.done", text="".join(answer).strip(), cancelled=True)
             t.elapsed_ms = elapsed(started)
             log.info("turn %s", json.dumps(asdict(t), separators=(",", ":")))
+            if re_raise_cancel:
+                raise asyncio.CancelledError
         return t

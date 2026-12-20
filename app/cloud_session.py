@@ -102,10 +102,10 @@ def _validate_key(key: str) -> str:
     return key
 
 
-def _sanitize_messages(messages: list[dict]) -> list[dict[str, str]]:
+def _sanitize_messages(messages: list[dict]) -> list[dict]:
     if not isinstance(messages, list) or not 1 <= len(messages) <= _MAX_MESSAGES:
         raise CloudSessionError("messages")
-    cleaned: list[dict[str, str]] = []
+    cleaned: list[dict] = []
     total_bytes = 0
     has_user = False
     for item in messages:
@@ -127,6 +127,10 @@ def _sanitize_messages(messages: list[dict]) -> list[dict[str, str]]:
         if role == "user":
             has_user = True
         cleaned.append({"role": role, "content": content})
+        if "images" in item:
+            if item is not messages[-1]:
+                raise CloudSessionError("messages")
+            cleaned[-1]["images"] = cloud_ai._images(item)
     if not has_user:
         raise CloudSessionError("messages")
     return cleaned
@@ -359,7 +363,8 @@ class CloudSession:
         provider: str,
         model: str,
         key: str,
-        clean_messages: list[dict[str, str]],
+        clean_messages: list[dict],
+        pc_mode: bool = False,
     ) -> None:
         raw_stream: Any = None
         loop = asyncio.get_running_loop()
@@ -372,7 +377,8 @@ class CloudSession:
                 return
             if _is_offline():
                 raise CloudSessionError("offline")
-            candidate = self._stream_fn(provider, model, key, clean_messages)
+            options = {"pc_mode": True} if pc_mode and provider == "deepseek" else {}
+            candidate = self._stream_fn(provider, model, key, clean_messages, **options)
             if inspect.isawaitable(candidate):
                 candidate = await candidate
             raw_stream = candidate
@@ -441,6 +447,7 @@ class CloudSession:
         model: str,
         key: str,
         messages: list[dict],
+        pc_mode: bool = False,
     ) -> AsyncIterator[str]:
         """Stream non-empty answer deltas for one turn, cancelling any prior turn first."""
         if self._closed:
@@ -517,7 +524,7 @@ class CloudSession:
                 self._active = turn
                 self._pending.pop(my_gen, None)
                 turn.pump_task = asyncio.create_task(
-                    self._pump(turn, provider, valid_model, valid_key, clean_messages),
+                    self._pump(turn, provider, valid_model, valid_key, clean_messages, pc_mode),
                     name=f"cloud_session_pump:{my_gen}",
                 )
 

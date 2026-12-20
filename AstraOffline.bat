@@ -12,7 +12,7 @@ set "TRANSFORMERS_OFFLINE=1"
 set "HF_HUB_DISABLE_TELEMETRY=1"
 set "ASTRA_PRELOAD_VOICE=0"
 if not exist ".venv\Scripts\python.exe" (
-  echo Local environment missing. See COORDINATION\OFFLINE.md
+  echo Local environment missing. Run install.bat first.
   exit /b 1
 )
 ".venv\Scripts\python.exe" -X utf8 run_astra.py %*

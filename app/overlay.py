@@ -155,11 +155,29 @@ def seat_viewport(figure: Rect, base: Tuple[int, int], bounds: Rect):
     Normalized offsets also work when CSS and monitor pixels differ.
     """
     x, y, w, h = figure
-    width = max(w, min(base[0], bounds[2] - bounds[0]))
-    height = max(h, min(base[1], bounds[3] - bounds[1]))
+    bounds_w = max(1, bounds[2] - bounds[0])
+    bounds_h = max(1, bounds[3] - bounds[1])
+    width = min(bounds_w, max(w, min(base[0], bounds_w)))
+    height = min(bounds_h, max(h, min(base[1], bounds_h)))
     left = max(bounds[0], min(x - (width - w) // 2, bounds[2] - width))
     top = max(bounds[1], min(y, bounds[3] - height))
     return (left, top, width, height), ((x-left)/width, (y-top)/height, w/width, h/height)
+
+
+def control_viewport(figure: Rect, base: Tuple[int, int], bounds: Rect, headroom: int, min_width: int = 0):
+    """Extend the transparent host above the figure, keeping the actual seat and feet fixed."""
+    x, y, w, h = figure
+    bounds_w = max(1, bounds[2] - bounds[0])
+    bounds_h = max(1, bounds[3] - bounds[1])
+    target_w = min(bounds_w, max(base[0], round(headroom * 4.6), min_width))
+    target_h = min(bounds_h, base[1] + headroom)
+    host, _ = seat_viewport((x, y - headroom, w, h + headroom), (target_w, target_h), bounds)
+    left, top, width, height = host
+    fx = max(0.0, min(1.0, (x - left) / width))
+    fy = max(0.0, min(1.0, (y - top) / height))
+    fw = max(0.0, min(1.0 - fx, w / width))
+    fh = max(0.0, min(1.0 - fy, h / height))
+    return host, (fx, fy, fw, fh)
 
 
 class DesktopMotion:
@@ -433,6 +451,8 @@ class DesktopOverlay:
         self.seat_lift = 0.0
         self._timer = self._interval = 0
         self._free_origin = None
+        self._figure_origin = None
+        self._drag = None
         self._held = False
         self._desired = True
         self._shown = True
@@ -521,10 +541,9 @@ class DesktopOverlay:
 
     def set_scale(self, scale):
         with self._lock:
-            if self.anchor == "free" and self.hwnd and user:
-                rect = wt.RECT()
-                if user.GetWindowRect(self.hwnd, ct.byref(rect)):
-                    self._free_origin = (rect.left, rect.top)
+            # Preserve the user's preferred free origin across temporary edge/DPI clamps.
+            if self.anchor == "free" and self._free_origin is None and self._figure_origin:
+                self._free_origin = self._figure_origin
             self.scale = scale
             self._applied = None
         self._schedule()
@@ -543,6 +562,7 @@ class DesktopOverlay:
             return False
         with self._lock:
             self.anchor, self.pose = "free", "standing"
+            self._drag = (cursor.x, cursor.y, x, y)
             self._free_origin = (cursor.x - round(x * self._base[0] * self.scale / 100),
                                  cursor.y - round(y * self._base[1] * self.scale / 100))
             self._applied = None
@@ -553,11 +573,10 @@ class DesktopOverlay:
         if anchor not in ANCHORS:
             raise ValueError("Неизвестная позиция")
         with self._lock:
-            if self.anchor == "free" and anchor != "free" and self.hwnd and user:
-                rect = wt.RECT()
-                if user.GetWindowRect(self.hwnd, ct.byref(rect)):
-                    self._free_origin = (rect.left, rect.top)
+            if self.anchor == "free" and anchor != "free" and self._free_origin is None and self._figure_origin:
+                self._free_origin = self._figure_origin
             self.anchor = anchor
+            self._drag = None
             if feet is not None and isinstance(feet, (int, float)) and 0.3 <= feet <= 1.0:
                 self.feet = float(feet)
             self.pose = initial_pose(anchor)
@@ -601,6 +620,8 @@ class DesktopOverlay:
             held = self._held
             size_percent = self.scale
             base = tuple(round(d * size_percent / 100) for d in self._base)
+            drag = self._drag
+            origin = self._free_origin
         target = user.GetForegroundWindow()
         useful = bool(target and target != self.hwnd and not user.IsIconic(target))
         window_rect = None
@@ -615,49 +636,58 @@ class DesktopOverlay:
                     or user.GetWindowRect(target, ct.byref(rect))):
                 window_rect = _rect(rect)
         monitor = user.MonitorFromWindow(target if useful and anchor in FOLLOW_FOCUS else self.hwnd, 2)
-        if anchor == "free" and self._free_origin and self._applied is None:
-            x, y = self._free_origin
-            monitor = user.MonitorFromPoint(wt.POINT(x + base[0] // 2, y + base[1] // 2), 2)
+        if anchor == "free" and origin and self._applied is None:
+            centre = (origin[0] + base[0] // 2, origin[1] + base[1] // 2)
+            monitor = user.MonitorFromPoint(wt.POINT(*(drag[:2] if drag else centre)), 2)
         info = MonitorInfo()
         info.cbSize = ct.sizeof(info)
         if not user.GetMonitorInfoW(monitor, ct.byref(info)):
             return
         bounds = _rect(info.monitor)
         work = _rect(info.work)
+        dpi = getattr(user, "GetDpiForWindow", None)
+        scale = (dpi(wt.HWND(self.hwnd)) or 96) / 96 if dpi else 1
+        headroom = min(round(56 * scale), (work[3] - work[1]) // 3)
+        work = (work[0], work[1] + headroom, work[2], work[3])
         full = is_fullscreen_rect(window_rect, bounds)
         show = desired and not full
         where, next_pose, interval = self.motion.step(
             time.monotonic(), anchor, show and not held, work, bounds, window_rect, base, feet,
             size_percent=size_percent)
         lift = taskbar_lift(where, work, bounds, self.motion.seat)
-        viewport = None
-        if next_pose in REST_POSES:
-            where, viewport = seat_viewport(where, base, bounds)
+        if anchor == "free" and origin is not None:
+            x, y = origin
+            width, height = where[2:]
+            if drag:
+                # The new monitor may be shorter than the requested figure.
+                x = drag[0] - round(drag[2] * width)
+                y = drag[1] - round(drag[3] * height)
+            where = (max(work[0], min(x, work[2] - width)),
+                     max(work[1], min(y, work[3] - height)), width, height)
+        elif next_pose not in REST_POSES:
+            x, y, width, height = where
+            where = (x, min(y, bounds[3] - height), width, height)
+        figure_origin = where[:2]
+        where, viewport = control_viewport(where, base, bounds, headroom, min_width=round(248 * scale))
         self._set_interval(interval)
         with self._lock:
+            if self._drag is not drag or self.anchor != anchor or self.scale != size_percent:
+                return
+            if drag:
+                self._free_origin = figure_origin
+                self._drag = None
             self._full = full
             self.pose = next_pose
             self.viewport = viewport
+            self._figure_origin = figure_origin
             self.seat_lift = lift
         if self._shown != show:
             user.ShowWindowAsync(self.hwnd, 4 if show else 0)  # SW_SHOWNOACTIVATE / SW_HIDE
             self._shown = show
         flags = SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
-        if anchor == "free":
-            if self._applied != "free":
-                if self._free_origin is not None:
-                    x, y = self._free_origin
-                    width, height = where[2:]
-                    where = (max(work[0], min(x, work[2] - width)),
-                             max(work[1], min(y, work[3] - height)), width, height)
-                else:
-                    flags |= SWP_NOMOVE
-                self._applied = "free"
-                user.SetWindowPos(self.hwnd, HWND_TOPMOST, *where, flags)
-        else:
-            if self._applied != where:
-                self._applied = where
-                user.SetWindowPos(self.hwnd, HWND_TOPMOST, *where, flags)
+        if self._applied != where:
+            self._applied = where
+            user.SetWindowPos(self.hwnd, HWND_TOPMOST, *where, flags)
         self._emit_ui_state()
 
     def _register_hotkey(self) -> str:

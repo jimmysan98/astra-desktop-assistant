@@ -33,8 +33,8 @@
   <div id="app-container" data-view="home">
     <svg width="0" height="0" aria-hidden="true" class="legacy-defs"><defs><linearGradient id="sound"><stop stop-color="var(--accent-cyan)"/></linearGradient></defs></svg>
     <canvas id="desk-art" aria-hidden="true" hidden></canvas>
-    <header class="titlebar">
-      <div class="titlebar-brand no-drag">
+    <header class="titlebar pywebview-drag-region">
+      <div class="titlebar-brand">
         <div class="brand-logo" title="Astra Desktop Assistant">
           <svg class="brand-logo-svg" viewBox="0 0 40 40" width="31" height="31" aria-hidden="true">
             <path d="M19 1C22 14 25 17 38 20C25 23 22 26 19 39C16 26 13 23 0 20C13 17 16 14 19 1Z" fill="currentColor"/>
@@ -69,7 +69,8 @@
             </div>
             <div class="history-list" id="chat-threads" hidden>
               <h2>Чаты</h2>
-              <p id="chat-threads-empty">Здесь появятся ваши чаты.</p>
+              <label class="command-search"><span data-icon="search"></span><input id="chat-search" class="clay-input" type="search" placeholder="Найти в чатах" aria-label="Поиск по названиям и сообщениям" autocomplete="off" maxlength="150"></label>
+              <p id="chat-threads-empty" role="status">Здесь появятся ваши чаты.</p>
               <ul id="chat-thread-list" aria-label="История чатов"></ul>
             </div>
           </aside>
@@ -94,12 +95,27 @@
               <div class="conversation-composer">
                 <p class="chat-feedback" id="chat-feedback" role="status"></p>
                 <div class="composer-tools" id="composer-tools" aria-label="Способ запроса" hidden>
+                  <button type="button" id="attach-files"><span data-icon="document"></span>Фото и файлы</button>
+                  <button type="button" id="attach-screen" title="Скрыть окно Астры и снять основной экран"><span data-icon="desktop"></span>Снимок экрана</button>
+                  <button type="button" id="chat-control-pc"><span data-icon="desktop"></span>Управление ПК</button>
                   <button type="button" data-prompt="найди в интернете "><span data-icon="globe"></span>Поиск в интернете</button>
+                  <button type="button" data-prompt="найди в истории "><span data-icon="search"></span>Поиск в памяти</button>
                   <button type="button" data-prompt="найди файл "><span data-icon="document"></span>Найти файл</button>
+                  <button type="button" id="chat-pc-help"><span data-icon="panel"></span>Команды ПК</button>
                   <button type="button" data-task-mode><span data-icon="briefcase"></span>Задачи</button>
+                  <label class="screen-consent"><input type="checkbox" id="screen-cloud" disabled> Отправлять снимки выбранной модели по команде «Сделай скрин» или «Что на экране?» до выхода</label>
                 </div>
+                <input id="chat-file-picker" type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.bmp,.pdf,.docx,.txt,.md,.csv,.tsv,.log,.json,.xml,.yaml,.yml,.py,.js,.ts,.css,.html,.sql,.ini,.toml,.cpp,.cs">
+                <div class="chat-files" id="chat-files" hidden></div>
+                <p id="file-info" role="status" hidden></p>
+                <p id="pc-hint" hidden>Например, «ПК, прокрути вниз» или «ПК, напечатай Привет». Для остановки нажмите Esc или двигайте мышью.</p>
+                <dialog id="file-preview" aria-labelledby="preview-name">
+                  <header><strong id="preview-name"></strong><button type="button" aria-label="Закрыть просмотр">×</button></header>
+                  <div class="preview-body"><img alt="Предпросмотр вложения" hidden><p></p><pre></pre></div>
+                </dialog>
                 <form class="chat-composer" id="chat-form" data-empty="true">
-                  <button class="home-icon-button" id="composer-tools-toggle" type="button" title="Действия в чате" aria-label="Действия в чате" aria-controls="composer-tools" aria-expanded="false"><span data-icon="plus"></span></button>
+                  <button class="home-icon-button" id="composer-tools-toggle" type="button" title="Прикрепить файл, сделать снимок и другие действия" aria-label="Действия в чате" aria-controls="composer-tools" aria-expanded="false"><span data-icon="plus"></span></button>
+                  <button class="home-icon-button" id="chat-web-search" type="button" title="Искать в интернете" aria-label="Искать в интернете" aria-pressed="false"><span data-icon="globe"></span></button>
                   <label class="visually-hidden" for="chat-input-text">Ваше сообщение</label>
                   <input type="text" class="clay-input" id="chat-input-text" placeholder="Спроси о чём угодно…" autocomplete="off">
                   <button class="chat-mic-btn home-icon-button" id="btn-speech-trigger" type="button" aria-label="Офлайн-распознавание речи" aria-pressed="false" title="Голосовой ввод" disabled><span data-icon="mic"></span></button>
@@ -466,7 +482,7 @@
               <button class="clay-btn clay-btn-secondary" type="button" data-gesture="wave" disabled>Помахать</button>
             </div>
             <div class="model-overlay-section">
-              <label class="form-label" for="avatar-anchor">Поведение на рабочем столе</label>
+              <label class="form-label" id="avatar-pose-label" for="avatar-anchor">Поза и движение на рабочем столе</label>
               <select class="clay-select" id="avatar-anchor">
                 <option value="free">Свободно поверх окон</option>
                 <option value="auto">Гулять и отдыхать</option>
@@ -477,6 +493,7 @@
                 <option value="taskbar_lie" data-kujira-only hidden disabled>Лежать на панели задач</option>
                 <option value="window_lie" data-kujira-only hidden disabled>Лежать на активном окне</option>
               </select>
+              <fieldset id="avatar-poses" aria-labelledby="avatar-pose-label" hidden></fieldset>
               <label class="avatar-scale form-label" for="avatar-scale">Размер
                 <input id="avatar-scale" type="range" min="35" max="120" step="5" value="100">
                 <output id="avatar-scale-value" for="avatar-scale">100%</output>
@@ -691,6 +708,27 @@
     </footer>
     <div class="toast-container" id="toast-container" aria-live="polite"></div>
   </div>
+  <dialog id="pc-review" aria-labelledby="pc-title" aria-describedby="pc-rule">
+    <header><span data-icon="desktop"></span><h2 id="pc-title">Управление ПК</h2></header>
+    <div class="pc-choice">
+      <label for="pc-window">Окно приложения</label>
+      <select id="pc-window" class="clay-input" aria-describedby="pc-target"></select>
+    </div>
+    <div class="pc-body">
+      <p id="pc-target"></p>
+      <p id="pc-description"></p>
+      <p id="pc-cloud" hidden></p>
+      <div id="pc-picture" hidden>
+        <div><img alt="Снимок окна перед действием"><span hidden></span></div>
+      </div>
+      <p id="pc-note"></p>
+    </div>
+    <div class="pc-controls">
+      <p id="pc-rule">После запуска движение мыши или любая клавиша вернёт вам управление.</p>
+      <button type="button" id="pc-deny" class="clay-btn clay-btn-secondary" autofocus>Отмена</button>
+      <button type="button" id="pc-allow" class="clay-btn clay-btn-accent" disabled>Выполнить</button>
+    </div>
+  </dialog>
   <script type="module" src="dashboard.js"></script>
 </body>
 </html>

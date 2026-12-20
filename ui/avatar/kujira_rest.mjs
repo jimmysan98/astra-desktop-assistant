@@ -114,14 +114,19 @@ function sleeve(ctx,elbow,wrist,width=1) {
 
 
 function cheekHand(ctx,x,y,side) {
-  transformed(ctx,x,y,side*.09,() => {
+  // A relaxed palm follows the cheek. Keep the thumb below the chin and
+  // stagger the fingertips over the side of the face, clear of the mouth.
+  transformed(ctx,x,y,side*.04,() => {
     ctx.scale(side,1);
-    shape(ctx,'M-9 8 Q-7 3 -12 -2 Q-16 -6 -12 -8 Q-10 -9 -6 -7 Q-1 -6 3 -9 Q8 -11 7 -18 Q6 -22 9 -22 Q11 -22 12 -18 Q12 -25 16 -24 Q19 -22 18 -17 Q23 -22 22 -13 Q26 -16 24 -10 Q22 -3 12 1 L8 8Z',
-      ramp(ctx,-12,24,['#ffdbcb','#fff2de','#ffe0cc','#efb4aa']),skin,1);
-    shape(ctx,'M12 -18 Q14 -12 7 -7 M18 -17 Q18 -11 11 -6 M22 -13 Q20 -8 14 -4 M-12 -5 Q-7 -1 -2 -3',
-      null,'#ae646e',.9);
-    shape(ctx,'M-8 -1 Q1 4 11 0 Q4 6 -6 5Z','#da796e46',null);
-    shape(ctx,'M14 -20 L14 -22 M9 -18 L9 -20 M20 -14 L20 -16',null,'#fff7ec',1.2);
+    shape(ctx,'M-7 5 C-7 -3 -11 -5 -12 -8 Q-13 -11 -10 -11 Q-6 -10 -4 -11 ' +
+      'C0 -12 3 -16 5 -22 C6 -25 9 -25 9 -22 L8 -18 L11 -25 C12 -28 16 -27 15 -23 ' +
+      'L14 -19 L17 -23 C19 -25 21 -23 20 -20 L18 -15 L21 -18 C23 -20 25 -18 23 -15 ' +
+      'C20 -10 17 -7 12 -4 Q7 0 7 5Z',
+      ramp(ctx,-12,23,['#f2b8ad','#ffe5d8','#fff1e6','#ffddd0','#f0b5aa']),skin,.86);
+    shape(ctx,'M8 -18 Q6 -14 3 -12 M14 -19 Q12 -14 8 -11 M18 -15 Q15 -11 12 -10 M-10 -10 Q-7 -7 -3 -8',
+      null,'#bf7c7a',.76);
+    shape(ctx,'M-8 -6 Q0 -1 13 -5 Q5 0 6 3 L-6 3Z','#df917e55',null);
+    shape(ctx,'M13 -24 L13 -25 M7 -21 L7 -22 M17 -20 L18 -21',null,'#fff9f2',1.12);
   });
 }
 
@@ -137,17 +142,18 @@ function lyingArms(viewer,t,cues,chinY) {
   const {lift,sweep}=greeting(t,cues);
   for(const side of [1,-1]) {
     const elbow=[119+side*24,201];
-    const wrist=[119+side*18,chinY+7];
+    const wrist=[119+side*19+viewer.gazeX*2,chinY+6+side*1.3-viewer.gazeY*1.5];
     if(side<0) {
       wrist[0]-=47*lift;
       wrist[1]+=13*lift;
     }
-    sleeve(ctx,elbow,wrist,.87);
     if(side<0 && lift>.02) {
       transformed(ctx,...wrist,Math.PI-.45*lift+.28*sweep,() => {
         ctx.scale(.78,.86); drawHand(ctx,0,0,-1,0);
       });
-    } else cheekHand(ctx,wrist[0],wrist[1]-6,side);
+    } else cheekHand(ctx,...wrist,side);
+    // The lace overlaps the wrist, including during the greeting.
+    sleeve(ctx,elbow,wrist,.84);
   }
 }
 

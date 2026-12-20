@@ -10,6 +10,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   const resetBtn = connected ? document.getElementById('btn-avatar-reset') : null;
   const fileFeedback = connected ? document.getElementById('avatar-file-feedback') : null;
   const anchorSelect = connected ? document.getElementById('avatar-anchor') : null;
+  const poses = connected ? document.getElementById('avatar-poses') : null;
   const hotkeyHint = connected ? document.getElementById('avatar-hotkey-hint') : null;
   const seatHint = connected ? document.getElementById('avatar-seat-hint') : null;
   const scene = canvas.closest?.('.model-preview');
@@ -41,6 +42,36 @@ export async function loadModelPreview(canvas, status, cueButtons) {
   let state = { pose: 'standing', ...characterState(await api?.get_avatar?.()) };
   let kujira = state.kind === '2d' ? KUJIRA_MINI : KUJIRA;
   if (canvas.parentElement) canvas.parentElement.style.position = 'relative';
+
+  // Derive the always-visible choices from the same options as the native fallback.
+  function syncPoses() {
+    if (!poses || !anchorSelect) return;
+    poses.disabled = anchorSelect.disabled;
+    for (const option of anchorSelect.options) {
+      const button = poses.children[option.index];
+      button.hidden = option.hidden;
+      button.disabled = option.disabled;
+      button.setAttribute('aria-pressed', String(option.selected));
+    }
+  }
+
+  if (poses && anchorSelect) {
+    poses.replaceChildren(...Array.from(anchorSelect.options, option => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.anchor = option.value;
+      button.textContent = option.text;
+      button.addEventListener('click', () => {
+        if (option.selected || option.disabled || anchorSelect.disabled) return;
+        anchorSelect.value = option.value;
+        anchorSelect.dispatchEvent(new Event('change'));
+      }, { signal });
+      return button;
+    }));
+    syncPoses();
+    anchorSelect.hidden = true;
+    poses.hidden = false;
+  }
 
   function setFileNote(message = '', isError = false) {
     if (!fileFeedback) return;
@@ -142,6 +173,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     if (anchorSelect) {
       if (!kujira) anchorSelect.value = seatInstead(anchorSelect.value);
       for (const opt of anchorSelect.querySelectorAll('[data-kujira-only]')) opt.disabled = opt.hidden = !kujira;
+      syncPoses();
     }
     showSeat({ ...state, ...next, pose: viewer.pose, anchor: anchorSelect?.value });
     if (credit) credit.hidden = !kujira;
@@ -192,6 +224,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     if (formats) formats.disabled = true;
     if (fileInput) fileInput.disabled = true;
     if (anchorSelect) anchorSelect.disabled = true;
+    syncPoses();
     customFile = null;
     customLabel = '';
     setFileNote();
@@ -216,6 +249,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       await load(state).catch(() => {});
     } finally {
       if (anchorSelect) anchorSelect.disabled = false;
+      syncPoses();
       if (fileInput) fileInput.disabled = false;
       showChoices();
     }
@@ -265,6 +299,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
       const previous = { customFile, customLabel };
       if (models) models.disabled = true;
       if (anchorSelect) anchorSelect.disabled = true;
+      syncPoses();
       fileInput.disabled = true;
       setFileNote('Проверка локального файла…');
       try {
@@ -287,6 +322,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
         setFileNote(error?.message || 'Файл повреждён или имеет неподдерживаемый формат.', true);
       } finally {
         if (anchorSelect) anchorSelect.disabled = false;
+        syncPoses();
         fileInput.disabled = false;
         showChoices();
       }
@@ -314,6 +350,7 @@ export async function loadModelPreview(canvas, status, cueButtons) {
     const model = customFile ? null : viewer?.model || state.model;
     if (anchorSelect && validAnchor(detail.anchor)) {
       anchorSelect.value = model === 'kujira' ? detail.anchor : seatInstead(detail.anchor);
+      syncPoses();
     }
     if (scale && Number.isInteger(detail.scale)) {
       scale.value = detail.scale;

@@ -1,10 +1,12 @@
-"""Text-only cloud adapters. The desktop router owns consent and credentials."""
+"""Cloud adapters for text and locally prepared JPEGs. The desktop router owns consent and credentials."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from html import unescape
 import json
 import os
@@ -74,18 +76,38 @@ def _model_id(provider: str, value: str) -> str:
     return value if _MODEL.fullmatch(value) else ""
 
 
-def _request(provider: str, model: str, messages: list[dict]) -> tuple[str, dict]:
+def _images(item):
+    images = item.get("images", ())
+    if (not isinstance(images, tuple) or len(images) > 4 or (images and item["role"] != "user")
+            or any(not isinstance(raw, bytes) or len(raw) > 5_000_000 or not raw.startswith(b"\xff\xd8")
+                   for raw in images)):
+        raise CloudAIError("messages")
+    return images
+
+
+def pc_uses_ocr(provider: str, model: str) -> bool:
+    # Only the explicitly selected Flash model gets images in a reviewed PC task.
+    return provider == "deepseek" and model != "deepseek-flash"
+
+
+def _request(provider: str, model: str, messages: list[dict], *, pc_mode=False) -> tuple[str, dict]:
     model = _model_id(provider, model)
     if not model:
         raise CloudAIError("model")
     if not isinstance(messages, list) or not 1 <= len(messages) <= 128:
         raise CloudAIError("messages")
+    images = ()
     history = []
     system = []
     size = 0
     for item in messages:
         if not isinstance(item, dict) or item.get("role") not in ("system", "user", "assistant"):
             raise CloudAIError("messages")
+        if "images" in item:
+            if item is not messages[-1] or (provider == "deepseek" and
+                                            (not pc_mode or pc_uses_ocr(provider, model))):
+                raise CloudAIError("messages")
+            images = _images(item)
         role, text = item["role"], item.get("content")
         if not isinstance(text, str):
             raise CloudAIError("messages")
@@ -103,6 +125,7 @@ def _request(provider: str, model: str, messages: list[dict]) -> tuple[str, dict
     if not any(message["role"] == "user" for message in history):
         raise CloudAIError("messages")
 
+    encoded = [base64.b64encode(raw).decode("ascii") for raw in images]
     base = _BASE[provider]
     if provider == "gemini":
         contents = []
@@ -111,12 +134,28 @@ def _request(provider: str, model: str, messages: list[dict]) -> tuple[str, dict
             if not contents or contents[-1]["role"] != role:
                 contents.append({"role": role, "parts": []})
             contents[-1]["parts"].append({"text": message["content"]})
+        for data in encoded:
+            contents[-1]["parts"].append({"inlineData": {"mimeType": "image/jpeg", "data": data}})
         payload = {"contents": contents}
         if system:
             payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system)}]}
         return f"{base}/models/{model}:streamGenerateContent?alt=sse", payload
 
+    if encoded:
+        parts = [{"type": "text", "text": history[-1]["content"]}]
+        for data in encoded:
+            if provider == "anthropic":
+                parts.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}})
+            else:
+                parts.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + data}})
+        history[-1]["content"] = parts
     payload = {"model": model, "messages": history, "stream": True}
+    if provider == "deepseek" and pc_mode:
+        payload["response_format"] = {"type": "json_object"}
+        payload["max_tokens"] = 1024
+        if model == "deepseek-flash":
+            # A single small action is latency sensitive. Leave ordinary dialogue unchanged.
+            payload["thinking"] = {"type": "disabled"}
     if provider == "anthropic":
         payload["max_tokens"] = 4096
         if system:
@@ -149,18 +188,43 @@ def _aiohttp():
     return aiohttp
 
 
+_pc_http = ContextVar("pc_http", default=None)
+
+
 @asynccontextmanager
-async def _session(*, streaming: bool = False):
-    _online()
-    aiohttp = await asyncio.to_thread(_aiohttp)
-    timeout = aiohttp.ClientTimeout(total=180 if streaming else 15, connect=8,
-                                    sock_connect=6, sock_read=60 if streaming else 10)
+async def pc_connections():
+    """One lazy keep-alive client shared by the sequential pumps of this PC task."""
+    clients = {}
+    token = _pc_http.set(clients)
     try:
-        async with aiohttp.ClientSession(
+        yield
+    finally:
+        _pc_http.reset(token)
+        if clients:
+            await clients["session"].close()
+
+
+@asynccontextmanager
+async def _session(*, streaming: bool = False, pc_mode=False):
+    _online()
+    shared = _pc_http.get() if pc_mode else None
+    aiohttp = shared["module"] if shared else await asyncio.to_thread(_aiohttp)
+    try:
+        if shared:
+            yield shared["session"]
+            return
+        timeout = aiohttp.ClientTimeout(total=180 if streaming else 15, connect=8,
+                                        sock_connect=6, sock_read=60 if streaming else 10)
+        session = aiohttp.ClientSession(
             timeout=timeout, trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
             headers={"Accept-Encoding": "identity"}, auto_decompress=False,
-        ) as session:
+        )
+        if shared is not None:
+            shared.update(module=aiohttp, session=session)
             yield session
+        else:
+            async with session:
+                yield session
     except TimeoutError:
         raise CloudAIError("timeout") from None
     except (aiohttp.ClientError, OSError):
@@ -270,13 +334,13 @@ def _delta(provider: str, event: bytes) -> tuple[str, bool]:
     return delta.get("content") or delta.get("refusal") or "", False
 
 
-async def stream(provider: str, model: str, key: str, messages: list[dict]) -> AsyncIterator[str]:
+async def stream(provider: str, model: str, key: str, messages: list[dict], *, pc_mode=False) -> AsyncIterator[str]:
     """Yield answer text, omitting thinking, tools and metadata. No retries."""
     headers = _headers(provider, key)
     headers["Accept"] = "text/event-stream"
-    url, payload = _request(provider, model, messages)
+    url, payload = _request(provider, model, messages, pc_mode=pc_mode)
     total = 0
-    async with _session(streaming=True) as session:
+    async with _session(streaming=True, pc_mode=pc_mode and provider == "deepseek") as session:
         _online()
         async with session.post(url, headers=headers, json=payload, allow_redirects=False) as response:
             async for event in _events(response):
@@ -295,6 +359,15 @@ async def stream(provider: str, model: str, key: str, messages: list[dict]) -> A
                 if finished:
                     if not total:
                         raise CloudAIError("empty")
+                    if (pc_mode and response.headers.get("Transfer-Encoding", "").casefold() == "chunked"
+                            and not response.content.at_eof()):
+                        # [DONE] and the terminating HTTP chunk can arrive separately.
+                        # Allow a short bounded drain so the next step can reuse TLS.
+                        try:
+                            async with asyncio.timeout(.025):
+                                await response.content.read(1)
+                        except (TimeoutError, OSError):
+                            response.close()
                     return
     raise CloudAIError("incomplete")
 

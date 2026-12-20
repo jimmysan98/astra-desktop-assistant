@@ -6,8 +6,9 @@ import { AstraWebSocket, onPywebviewReady } from '../shared/ws_client.mjs';
 import { AvatarCues, screenPointToGaze, positionTaskbarSeat } from './avatar_motion.mjs';
 import { LipsyncController } from './lipsync.js';
 import { characterState, KUJIRA, loadCharacter } from './character.mjs';
-import { anchorPose, isResting, poseForModel, seatInstead, validAnchor, validPose } from './locomotion.mjs';
+import { anchorPose, poseForModel, seatInstead, validAnchor, validPose } from './locomotion.mjs';
 import { bindInteractions } from './interactions.mjs';
+import { bindPCBar } from './pc_bar.mjs';
 
 const ANIMATED_BONES = ['head', 'neck', 'chest', 'spine'];
 const VALID_KINDS = new Set(['3d', '2.5d', '2d']);
@@ -50,6 +51,7 @@ class AvatarController {
     this.pageHidden = false;
     this.frameId = null;
     this.frameTimer = null;
+    this.pcBar = bindPCBar(this);
     this.lastFrameAt = null;
     this.activeUntil = -Infinity;
     this.nextActiveFrame = -Infinity;
@@ -64,7 +66,10 @@ class AvatarController {
         if (this.lipsync.receive(buffer)) this.boostRendering(460);
       },
       onState: (connection) => {
-        if (connection === 'ready' && this.api?.get_avatar) this.syncCharacter();
+        if (connection === 'ready') {
+          if (this.api?.get_avatar) this.syncCharacter();
+          this.pcBar.sync();
+        }
         if (connection !== 'ready') {
           this.hasGlobalCursor = false;
           this.lipsync.resetStream();
@@ -125,6 +130,7 @@ class AvatarController {
     }
     this.isReady = false;
     this._lastError = null;
+    this.pcBar.hide();
     this.interactions?.closeMenu(false);
     this.recoverButton.hidden = true;
     this.custom = state?.custom;
@@ -196,16 +202,16 @@ class AvatarController {
       this.seatLift = detail.seat_lift ?? 0;
       this.positionSeat();
     }
-    if ('viewport' in detail || detail.pose && !isResting(detail.pose)) {
+    if ('viewport' in detail) {
       const rect = detail.viewport;
       const [x,y,w,h] = Array.isArray(rect) && rect.length === 4 &&
         rect.every(n => Number.isFinite(n) && n >= 0 && n <= 1) ? rect : [0,0,1,1];
-      const key = [x,y,w,h].join(',');
+      const key = rect ? [x,y,w,h].join(',') : 'auto';
       if (key !== this.viewportKey) {
         this.viewportKey = key;
-        Object.assign(this.container.style, {
+        Object.assign(this.container.style, rect ? {
           left: x*100+'%', top:y*100+'%', width:w*100+'%', height:h*100+'%',
-        });
+        } : { left: '', top: '', width: '', height: '' });
         this.viewer?.resize();
       }
     }
@@ -251,6 +257,7 @@ class AvatarController {
     onPywebviewReady((api) => {
       clearTimeout(this.fallbackStart);
       this.api = api;
+      this.pcBar.sync();
       this.syncCharacter();
       if (api?.get_ws_config && !this.pageHidden) this.stream.start();
     });
@@ -315,7 +322,8 @@ class AvatarController {
         break;
       }
       case 'avatar.overlay':
-        this.applyOverlayState(message);
+        if (message.controls) this.pcBar.update(message.controls);
+        else this.applyOverlayState(message);
         break;
       case 'avatar.cue':
         if (VALID_KINDS.has(message.kind)) {
@@ -359,6 +367,7 @@ class AvatarController {
     const hidden = document.hidden || this.pageHidden || this.fullscreen || this.overlayHidden;
     this.container.hidden = hidden;
     if (hidden) {
+      this.pcBar.hide();
       this.interactions?.closeMenu(false);
       if (this.frameId !== null) cancelAnimationFrame(this.frameId);
       clearTimeout(this.frameTimer);
@@ -421,6 +430,7 @@ class AvatarController {
     this.lipsync.update(deltaTime, now);
     this.lipsync.applyToVRM(this.viewer.vrm, this.cues.surpriseMouth);
     this.viewer.render(deltaTime, this.cues);
+    this.pcBar.position();
     this.scheduleDraw();
   }
 
