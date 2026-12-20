@@ -2,6 +2,14 @@
 
 ## Установка на Windows (для всех)
 
+### Вариант 1 — Готовый установщик (рекомендуется)
+
+1. Скачайте **`AstraSetup.exe`** со страницы [Releases](https://github.com/jimmysan98/astra-desktop-assistant/releases/latest).
+2. Запустите `AstraSetup.exe` и пройдите мастер установки («Далее → Установить»). Python, Rust и зависимости **не нужны** — внутри уже есть всё: приложение, нативное ядро `astra_core`, 3D-модель `White_Haired_Girl`, 2.5D-персонаж Kujira, голосовые пакеты, Silero TTS v5.6, Silero VAD и Vosk.
+3. Запускайте **Astra Assistant** с рабочего стола или из меню «Пуск». Удаление — через стандартную «Установку и удаление программ» Windows.
+
+### Вариант 2 — Установка из исходников
+
 1. Скачайте проект: зелёная кнопка **Code → Download ZIP** и распакуйте архив (например, в `C:\Astra`) или выполните `git clone https://github.com/jimmysan98/astra-desktop-assistant.git`.
 2. Дважды щёлкните **`install.bat`**. Установщик сам:
    - поставит Python 3.13 x64 (через winget или с python.org), Microsoft Visual C++ Redistributable и WebView2 Runtime, если их нет;
@@ -9,6 +17,8 @@
    - скачает модели речи, которые не помещаются в GitHub: Silero TTS v5.6 (с проверкой SHA-256) и Vosk small ru 0.22;
    - создаст ярлык **Astra Assistant** на рабочем столе и в меню «Пуск» и выполнит самопроверку.
 3. Запускайте Astra ярлыком или [run.bat](run.bat). Без интернета — [AstraOffline.bat](AstraOffline.bat).
+
+Сборка `AstraSetup.exe` из исходников: `powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1`.
 
 Требования: Windows 10/11 x64, ~4 ГБ свободного места, интернет на время установки. Повторный запуск `install.bat` безопасен и обновляет зависимости (например, после `git pull`). [uninstall.bat](uninstall.bat) удаляет `.venv`, модели и ярлыки; `uninstall.bat /all` удаляет также настройки и чаты.
 
