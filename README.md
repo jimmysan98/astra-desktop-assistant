@@ -136,6 +136,12 @@ Cloud provider keys (including DeepSeek, Fish Audio, ElevenLabs and Brave Search
 
 `uninstall.bat` removes source-install dependencies, models and shortcuts; `uninstall.bat /all` also removes local settings and chat history. Avoid the latter unless you intend to delete those records.
 
+## License
+
+The original Astra project code and documentation that the project copyright holder can license are available under the [MIT License](LICENSE).
+
+Third-party libraries, models, artwork, avatars, voices, and other bundled assets are **not** relicensed by this file; their own licenses and permissions govern their use. The Kujira character resources are identified as CC BY-NC-SA 4.0 in the [avatar credits](ui/avatar/assets/characters/CREDITS.md). The MIT license does not grant distribution or commercial-use rights for `White_Haired_Girl.vrm` or other third-party characters. Review the respective terms and obtain any required permissions before redistributing assets or the packaged application.
+
 ## Feedback
 
 This is a developing project. Please report reproducible issues and suggestions through [GitHub Issues](https://github.com/jimmysan98/astra-desktop-assistant/issues). For a bug report, include Windows version, Astra version, steps to reproduce and relevant non-sensitive logs. If you find Astra useful, a star is welcome.
