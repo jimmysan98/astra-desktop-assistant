@@ -447,4 +447,6 @@ Application settings are loaded from `astra_assistant/app/config.py` with user o
 
 ## 11. License
 
-Clean-room open-source implementation for personal assistant workflows. All bundled vendor assets and model references are used in accordance with their respective open licenses.
+Оригинальный код и документация Astra, на которые правообладатель проекта вправе предоставлять разрешения, распространяются по [лицензии MIT](LICENSE).
+
+Сторонние библиотеки, модели, аватары, изображения, голоса и другие комплектные ресурсы сохраняют условия своих лицензий; MIT их не перелицензирует. Для Kujira в [сведениях об авторах](ui/avatar/assets/characters/CREDITS.md) указана CC BY-NC-SA 4.0. MIT не предоставляет прав на распространение или коммерческое использование `White_Haired_Girl.vrm` и других сторонних персонажей. Перед распространением ресурсов или готового приложения отдельно проверьте их условия и при необходимости получите разрешение.
