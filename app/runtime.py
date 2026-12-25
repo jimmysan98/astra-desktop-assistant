@@ -67,6 +67,8 @@ class Runtime:
         self.capture_error = ""
         self._closing = threading.Event()
         self._listening_generation = 0
+        self._native_speech = None
+        self._speech_pc_seq = None
         self._recognition = None
         self._speech_turn = None
         self._pc_stop_state = self._new_pc_state()
@@ -107,13 +109,16 @@ class Runtime:
         finally:
             if self._output_idle:
                 self._output_idle.cancel()
-            self._cancel_dialogue()
+            self._cancel_dialogue(shutdown=True)
             warm.cancel()
             pending = [warm, *self.tasks]
             if self.mic_warmup is not None:
                 self.mic_warmup.cancel()
                 pending.append(self.mic_warmup)
             await asyncio.gather(*pending, return_exceptions=True)
+            if self._native_speech is not None:
+                await asyncio.to_thread(self._native_speech.close)
+                self._native_speech = None
             await self.services.aclose()
             self.pipeline.tts.cache.clear()
             await self.local.close(shutdown=True)
@@ -239,10 +244,18 @@ class Runtime:
                 and (started is None or (started.done() and not started.cancelled() and started.exception() is None))
                 and loop is not None and not loop.is_closed())
 
-    def _cancel_dialogue(self):
-        if self._recognition and not self._recognition.done():
+    def _cancel_dialogue(self, stop_seq=None, *, shutdown=False):
+        # The callback runs on the event loop, potentially after the caller
+        # has already submitted another command. Never cancel a newer turn.
+        state = self._pc_state()
+        with state["lock"]:
+            fence = state["seq"] if stop_seq is None else stop_seq
+            turn_seq = state["queued"].get(self.turn_id, getattr(self, "_turn_stop_seq", -1))
+        if (self._recognition and not self._recognition.done()
+                and (shutdown or getattr(self, "_recognition_seq", -1) < fence)):
             self._recognition.cancel()
-        self._cancel()
+        if shutdown or turn_seq < fence:
+            self._cancel()
 
     def cancel_dialogue(self):
         # Revoke any active PC review and queued PC commands synchronously before loop teardown.
@@ -250,7 +263,7 @@ class Runtime:
         # Resolve the current turn on the loop, behind any already queued submit().
         if self._accepting_turns():
             try:
-                self.loop.call_soon_threadsafe(self._cancel_dialogue)
+                self.loop.call_soon_threadsafe(self._cancel_dialogue, self._pc_stop_seq())
             except RuntimeError:
                 if not self.loop.is_closed():
                     raise
@@ -275,7 +288,8 @@ class Runtime:
                     or thread_id != self.services.thread_id):
                 return
             if not self.services.accepts_speech(text):
-                self.pipeline.emit("mic.state", running=True, message="Жду обращения по имени")
+                self.pipeline.emit("mic.state", running=True, message="Жду обращения по имени",
+                                   wake_name=self.services.profile["wake_name"])
                 return
             self.pipeline.emit("mic.state", running=True, message="Слушаю")
             self.handle({"type": "speech", "text": text, "thread_id": thread_id, "vad_ms": msg.get("vad_ms"),
@@ -284,6 +298,31 @@ class Runtime:
         except Exception:
             if generation == self._listening_generation and self.core.capture_running():
                 self.pipeline.emit("mic.state", running=True, message="Не удалось распознать речь")
+
+    def _close_live_speech(self):
+        live = getattr(self, "_native_speech", None)
+        if live is not None:
+            self._native_speech = None
+            self.loop.run_in_executor(None, live.close)
+
+    def _feed_live_speech(self, kind, msg, pcm):
+        # Speculation is optional. A broken worker must not take down the
+        # event loop or deprive the buffered recognizer of the final audio.
+        try:
+            if kind == "speech.start" and self._native_speech is not None:
+                self._native_speech.reset()
+            elif kind == "mic.level":
+                if pcm and self._native_speech is None:
+                    from .live_stt import NativeSpeech
+                    self._native_speech = NativeSpeech()
+                if self._native_speech is not None:
+                    self._native_speech.feed(msg.get("offset"), pcm)
+            elif kind == "speech" and self._native_speech is not None:
+                return dict(msg, transcript=self._native_speech.finish(pcm))
+        except Exception as exc:
+            log.warning("Using buffered speech recognition (%s)", type(exc).__name__)
+            self._close_live_speech()
+        return msg
 
     def handle(self, msg, pcm):
         if self.exit.is_set() or self._closing.is_set():
@@ -294,17 +333,39 @@ class Runtime:
                     state["queued"].pop(tid, None)
             return
         kind = msg["type"]
+        if kind in {"speech.start", "mic.level", "speech"} and "stream_id" in msg:
+            if (not self.native or msg["stream_id"] != self._listening_generation
+                    or not self.core.capture_running()):
+                return
+            # Native read_event() attaches a PCM delta to a meter tick. Never
+            # forward these bytes, speculative words or stream IDs to a WebView.
+            msg = self._feed_live_speech(kind, msg, pcm)
         if kind in {"tray", "hotkey"}:
             self.loop.run_in_executor(None, self.on_system_event, kind)
         elif kind == "speech.start":
-            self.stop_pc()
+            # A stop during dictation also revokes the as-yet unrecognized
+            # PC command. Account only for our own interruption below.
+            seq = self._pc_stop_seq()
+            # In name-only mode wait for _recognize_address to distinguish
+            # an addressed interruption from another person's conversation.
+            if not self.services.profile.get("wake_only", False):
+                self.stop_pc()
+                seq = self._pc_stop_seq()
+            self._speech_pc_seq = seq
             self._prime_mic()
         elif kind == "mic.level":
             if not self.core.capture_running():
                 return
             self.pipeline.emit("mic.level", level=msg["level"], speech=msg["speech"])
         elif kind == "audio.error":
+            if msg.get("source") == "playback":
+                self.pipeline.emit("warning", message=msg["message"])
+                return
+            if "stream_id" in msg and msg["stream_id"] != self._listening_generation:
+                return
             self._listening_generation += 1
+            if getattr(getattr(self.services, "pc", None), "live", None) is not None:
+                self.services.pc.live.hands_free = False
             self._stop_listening(self._speech_turn)
             self.pipeline.emit("mic.state", message="Микрофон отключён", running=False)
             self.pipeline.emit("warning", message=msg["message"])
@@ -329,6 +390,11 @@ class Runtime:
             text = msg.get("text", "")
             is_pc = self._is_pc_message(kind, text, files)
             pc_stop_seq = msg.get("pc_stop_seq", current_pc_seq)
+            if kind == "speech" and "pc_stop_seq" not in msg:
+                start_seq = getattr(self, "_speech_pc_seq", None)
+                self._speech_pc_seq = None
+                if start_seq is not None:
+                    pc_stop_seq = min(start_seq, current_pc_seq)
             done_emitted = False
 
             def cancelled_before_start():
@@ -352,6 +418,7 @@ class Runtime:
             if self._recognition and not self._recognition.done() and self._recognition is not asyncio.current_task():
                 self._recognition.cancel()
             if kind == "speech" and pcm and self.services.profile["wake_only"]:
+                self._recognition_seq = pc_stop_seq
                 self._recognition = self.loop.create_task(self._recognize_address(
                     {**msg, "thread_id": thread_id, "pc_stop_seq": pc_stop_seq}, pcm, self._listening_generation))
                 self.tasks.add(self._recognition)
@@ -367,6 +434,7 @@ class Runtime:
                 if task is not self._recognition and task is not current and not task.done()
             )
             self.turn_id = turn_id
+            self._turn_stop_seq = pc_stop_seq
             self.epoch = epoch = self.core.begin_playback()
             self.active_voice = voice = msg.get("voice") or self.access.effective(config.voice_id)
             started = False
@@ -476,12 +544,14 @@ class Runtime:
             self.mic_warmup = self.loop.create_task(self._warmup(microphone=True))
 
     def _stop_listening(self, turn):
+        self._speech_pc_seq = None
+        self._close_live_speech()
         if self._recognition and not self._recognition.done():
             self._recognition.cancel()
         if turn and self.turn is turn and not turn.done():
             self._cancel()
 
-    def capture(self, enabled):
+    def capture(self, enabled, *, microphone=None):
         with self.capture_lock:
             self.capture_error = ""
             if enabled and (self._closing.is_set() or not self.thread.is_alive()
@@ -491,6 +561,8 @@ class Runtime:
             try:
                 if not enabled:
                     self._listening_generation += 1
+                    if getattr(getattr(self.services, "pc", None), "live", None) is not None:
+                        self.services.pc.live.hands_free = False
                     turn = self._speech_turn
                     if self._accepting_turns():
                         self.loop.call_soon_threadsafe(self._stop_listening, turn)
@@ -508,7 +580,17 @@ class Runtime:
                         raise FileNotFoundError("Не найдена библиотека ONNX Runtime")
                     os.environ["ORT_DYLIB_PATH"] = str(dll.resolve())
                 model = RESOURCES_DIR / "silero" / "silero_vad.onnx"
-                self.core.configure_capture(str(model), os.getenv("ASTRA_WAKE_MODEL") or None)
+                wake = os.getenv("ASTRA_WAKE_MODEL") or None
+                if self.native and callable(getattr(self.core, "audio_inputs", None)):
+                    # A live switch is tested before committing the new profile.
+                    name = self.services.profile["microphone"] if microphone is None else microphone
+                    from .live_stt import use_live_vosk
+                    if getattr(self.core, "LIVE_STT", False) is True and use_live_vosk():
+                        self.core.configure_capture(str(model), wake, name, self._listening_generation)
+                    else:
+                        self.core.configure_capture(str(model), wake, name)
+                else:
+                    self.core.configure_capture(str(model), wake)
                 if self.core.start_audio_capture():
                     if self._closing.is_set():
                         self.core.stop_audio_capture()

@@ -3,6 +3,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 # Add project root to sys.path
@@ -36,6 +37,13 @@ class TestJarvisIntegration(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        # These cases exercise the parser. Never issue workstation, audio,
+        # screenshot or recycle-bin commands on the machine running pytest.
+        for action in ("mute_volume", "volume_up", "volume_down", "set_volume_approx",
+                       "lock_workstation", "empty_recycle_bin", "open_task_manager", "take_screenshot"):
+            cls.enterClassContext(patch.object(JarvisCommandExecutor, action, autospec=True,
+                                               return_value={"action": action}))
+        cls.enterClassContext(patch.object(JarvisSoundManager, "play_native", return_value=True))
         cls.engine = JarvisEngine()
         cls.mock_avatar = MockWindow("avatar")
         cls.mock_dashboard = MockWindow("dashboard")
@@ -116,10 +124,13 @@ class TestJarvisIntegration(unittest.TestCase):
         self.assertEqual(res_greet["action"], "greeting")
 
     def test_bridge_process_user_message(self):
-        """Verify bridge routes user messages through Jarvis engine and evaluates JS on windows."""
-        res = self.bridge.process_user_message("выключи звук")
+        """Chat goes to the runtime queue. The bridge must not execute it as a system command."""
+        runtime = Mock()
+        runtime.submit.return_value = {"queued": True}
+        with patch.object(self.bridge, "_runtime", runtime):
+            res = self.bridge.process_user_message("выключи звук")
         self.assertTrue(res.get("handled"))
-        self.assertEqual(res.get("action"), "mute_volume")
+        runtime.submit.assert_called_once_with("выключи звук")
 
     def test_bridge_execute_jarvis_action(self):
         """Verify direct execution of Jarvis actions via Bridge API."""

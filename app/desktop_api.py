@@ -3,9 +3,11 @@ import asyncio
 import json
 import os
 import sqlite3
+import time
 from urllib.parse import urlsplit
 
 from .assistant_services import AssistantError, weather, web_url, normalize
+from .attachments import FileError, ScreenView
 from .voice_access import offline
 from .overlay import ANCHORS, initial_pose
 
@@ -13,8 +15,11 @@ from .overlay import ANCHORS, initial_pose
 class DesktopAPI:
     def _wasapi_inputs(self, refresh: bool = False):
         rt = getattr(self, "_runtime", None)
-        if not rt or rt.native:
+        if not rt:
             return [], ""
+        if rt.native:
+            inputs = getattr(rt.core, "audio_inputs", None)
+            return inputs() if callable(inputs) else ([], "")
         import sounddevice as sd
 
         if refresh and not rt.core.capture_running():
@@ -60,9 +65,68 @@ class DesktopAPI:
                     names.append(name)
         return names, default_name
 
-    def resolve_pc_review(self, token, index):
+    def resolve_pc_review(self, token, index, independent=False):
         rt = getattr(self, "_runtime", None)
-        return bool(rt and isinstance(token, str) and rt.services.pc.resolve(token, index))
+        return bool(rt and isinstance(token, str) and rt.services.pc.resolve(token, index, independent))
+
+    def allow_pc_model(self, token):
+        rt = getattr(self, "_runtime", None)
+        return bool(rt and isinstance(token, str) and rt.services.pc.remember_model(token))
+
+    def pc_preferences(self):
+        rt = getattr(self, "_runtime", None)
+        if rt and rt.services.pc.live:
+            svc = rt.services
+            return dict(mode=svc.pc_mode, cloud=svc.pc_cloud, model=svc.profile["model"])
+
+    def command_bar_connected(self, ready):
+        bar = getattr(getattr(self, "window_manager", None), "command_bar", None)
+        if bar and type(ready) is bool:
+            bar._connection(ready)
+
+    def _change_pc(self, **changes):
+        rt = getattr(self, "_runtime", None)
+        if not rt or not rt.services.pc.live:
+            return False
+        try:
+            rt.services.save(**changes)
+        except (ValueError, OSError):
+            return False
+        manager = getattr(self, "window_manager", None)
+        if manager and manager.command_bar:
+            manager.command_bar._signal()
+        return True
+
+    def set_pc_mode(self, mode):
+        return mode in ("direct", "background", "review") and self._change_pc(pc_mode=mode)
+
+    def set_wake_only(self, enabled):
+        if type(enabled) is not bool:
+            return False
+        rt = getattr(self, "_runtime", None)
+        if not rt:
+            return False
+        svc = rt.services
+        try:
+            svc.save(profile=dict(svc.profile, wake_only=enabled))
+        except (ValueError, OSError):
+            return False
+        if not getattr(rt, "native", True) and hasattr(rt.core, "wake_only"):
+            rt.core.wake_only = enabled
+        if getattr(svc.pc, "live", None) is not None:
+            svc.pc.live.hands_free = (not enabled) and bool(rt.core.capture_running())
+        manager = getattr(self, "window_manager", None)
+        if manager and manager.command_bar:
+            manager.command_bar._signal()
+        return True
+
+    def forget_pc_model(self):
+        return self._change_pc(pc_cloud=False)
+
+    def start_pc_task(self, token, indices, independent=False):
+        """Grant one automatic run using only choices from its initial review."""
+        rt = getattr(self, "_runtime", None)
+        return bool(rt and isinstance(token, str) and rt.services.pc.start_task(token, indices, independent))
 
     def pc_preview(self, token):
         rt = getattr(self, "_runtime", None)
@@ -73,9 +137,11 @@ class DesktopAPI:
         rt = getattr(self, "_runtime", None)
         if not rt:
             return False
+        bar = getattr(getattr(self, "window_manager", None), "command_bar", None)
+        registering = bool(bar and bar._cancel_registration() is True)
         if hasattr(rt, "stop_pc"):
-            return bool(rt.stop_pc())
-        return bool(rt.services.pc.stop())
+            return bool(rt.stop_pc()) or registering
+        return bool(rt.services.pc.stop()) or registering
 
     def prepare_chat_file(self, name, data):
         from .attachments import FileError, prepare
@@ -93,9 +159,14 @@ class DesktopAPI:
         from .attachments import screenshot
         try:
             svc = self._runtime.services
-            thread = svc.thread_id
-            file = screenshot(getattr(self, "dashboard_win", None))
-            return file.preview(svc.attachments.put(thread, file))
+            thread, view = svc.thread_id, svc.screen
+            file = screenshot(getattr(self, "dashboard_win", None), display_id=view.display_id)
+            with svc.lock:
+                if thread != svc.thread_id or view is not svc.screen:
+                    return {"error": "Чат или экран изменился. Сделайте снимок заново."}
+                return file.preview(svc.attachments.put(thread, file))
+        except FileError as exc:
+            return {"error": str(exc)}
         except Exception:
             return {"error": "Не удалось снять экран."}
 
@@ -108,12 +179,61 @@ class DesktopAPI:
 
     def screen_cloud_status(self):
         svc = self._runtime.services
-        return {"enabled": svc.screen_cloud and not offline(), "offline": offline()}
+        return {"enabled": svc.screen.cloud and not offline(), "offline": offline()}
 
     def set_screen_cloud(self, enabled):
         svc = self._runtime.services
-        svc.screen_cloud = enabled is True and not offline() and svc.profile["provider"] != "none"
-        return svc.screen_cloud
+        with svc.lock:
+            cloud = enabled is True and not offline() and svc.profile["provider"] != "none"
+            display_id = svc.screen.display_id
+            if cloud:
+                state = self._screen_settings()
+                if state.get("error"):
+                    return False
+                display_id = state["selected"] or state["displays"][0]["id"]
+            svc.screen = ScreenView(display_id, cloud)
+            return cloud
+
+    def _screen_settings(self, *, select=None, start=False):
+        from . import displays
+        svc = self._runtime.services
+        with svc.lock:
+            rows, error = [], ""
+            try:
+                rows = displays.list_displays()
+                if not rows:
+                    raise FileError("Не найден доступный экран.")
+                current = svc.screen
+                selected = current.display_id if select is None else select
+                if selected == "":
+                    selected = rows[0]["id"]
+                if not any(d["id"] == selected for d in rows):
+                    raise FileError("Набор экранов изменился. Выберите экран заново.")
+                if select is not None:
+                    svc.screen = ScreenView(selected)
+                elif start:
+                    svc.screen = ScreenView(selected, current.cloud, time.monotonic() + 600)
+            except FileError as exc:
+                error = str(exc)
+            except Exception:
+                error = "Не удалось получить список экранов."
+            if error:
+                # After a hot-plug never apply an existing grant to a different monitor.
+                svc.screen = ScreenView(svc.screen.display_id)
+            view = svc.screen
+            return dict(displays=rows, selected=view.display_id, remaining=view.remaining,
+                        **self.screen_cloud_status(), **({"error": error} if error else {}))
+
+    def screen_status(self):
+        return self._screen_settings()
+
+    def select_screen(self, display_id):
+        return self._screen_settings(select=display_id)
+
+    def set_screen_mode(self, enabled):
+        if enabled is not True:
+            self._runtime.services.stop_screen_mode()
+        return self._screen_settings(start=enabled is True)
 
     def send_chat_files(self, turn_id, text, mode, tokens, chat_id):
         import re
@@ -185,6 +305,8 @@ class DesktopAPI:
         if anchor != previous_anchor and wm and hasattr(wm, "set_avatar_anchor"):
             wm.set_avatar_anchor(anchor, feet=.97)
         self._runtime.pipeline.emit("avatar.cue", **state)
+        if getattr(wm, "command_bar", None):
+            wm.command_bar._signal()
         return state
 
     def avatar_gesture(self, emotion, gesture):
@@ -244,6 +366,16 @@ class DesktopAPI:
         if wm and hasattr(wm, "overlay"):
             wm.overlay.hold(active)
 
+    def position_pc_bar(self, x, y):
+        """Only the avatar's normalized head anchor, never a screen coordinate."""
+        wm = getattr(self, "window_manager", None)
+        if not getattr(wm, "command_bar", None):
+            return False
+        if not all(type(v) in (float, int) and 0 <= v <= 1 for v in (x, y)):
+            return False
+        wm.overlay.position_bar(x, y)
+        return True
+
     def move_avatar(self, x, y):
         if not all(type(v) in (float, int) and 0 <= v <= 1 for v in (x, y)):
             raise ValueError("Некорректная позиция")
@@ -285,8 +417,13 @@ class DesktopAPI:
             devices, default_name = [], ""
             error = "Не удалось получить список микрофонов Windows WASAPI."
         selected = rt.services.profile["microphone"]
-        active = selected or default_name
+        selectable = not rt.native or callable(getattr(rt.core, "audio_inputs", None))
+        active = (selected or default_name) if selectable else ""
         running = bool(rt.core.capture_running()) if hasattr(rt.core, "capture_running") else False
+        if rt.native and running and callable(getattr(rt.core, "active_input", None)):
+            active = rt.core.active_input()
+        elif rt.native and selected and selected not in devices:
+            active = ""
         capture_err = (getattr(rt, "capture_error", "") or (rt.core.audio_error() if hasattr(rt.core, "audio_error") else ""))
         return {
             "devices": devices,
@@ -294,7 +431,7 @@ class DesktopAPI:
             "selected": selected,
             "active": active,
             "running": running,
-            "available": not bool(rt.native),
+            "available": selectable,
             "native": bool(rt.native),
             "error": capture_err or error,
         }
@@ -311,36 +448,59 @@ class DesktopAPI:
             should_cancel = False
             with r.capture_lock:
                 old = r.services.profile["microphone"]
-                changed = not r.native and old != p["microphone"]
-                if changed and p["microphone"] and p["microphone"] not in self.get_microphones():
-                    raise ValueError("Выбранный микрофон не найден.")
+                changed = old != p["microphone"]
+                if changed:
+                    if r.native and not callable(getattr(r.core, "audio_inputs", None)):
+                        raise ValueError("Для выбора микрофона обновите звуковой модуль Астры.")
+                    if p["microphone"] and p["microphone"] not in self.get_microphones():
+                        raise ValueError("Выбранный микрофон не найден.")
+                    if r.native and callable(getattr(r.core, "audio_input_info", None)):
+                        try:
+                            name, _, _ = r.core.audio_input_info(p["microphone"])
+                        except Exception:
+                            raise ValueError("Не удалось проверить микрофон. Обновите список устройств.") from None
+                        if p["microphone"] and name != p["microphone"]:
+                            raise ValueError("Выбранный микрофон изменился. Обновите список устройств.")
                 restart = changed and r.core.capture_running()
                 if restart:
                     if not r.capture(False):
                         raise ValueError("Не удалось освободить микрофон.")
                 try:
-                    if changed:
+                    if changed and not r.native:
                         r.core.microphone = p["microphone"]
-                    if restart and not r.capture(True):
-                        raise ValueError("Не удалось открыть выбранное устройство.")
+                    if restart:
+                        started = r.capture(True, microphone=p["microphone"]) if r.native else r.capture(True)
+                        if not started:
+                            raise ValueError("Не удалось открыть выбранное устройство.")
                     previous = r.services.thread_id
                     r.services.save(profile=p)
                     if hasattr(r.core, "set_speech_pause"):
                         r.core.set_speech_pause(p["pause_ms"])
                     if not r.native:
                         r.core.wake_only = p["wake_only"]
+                    if getattr(r.services.pc, "live", None) is not None:
+                        if p["wake_only"]:
+                            r.services.pc.live.hands_free = False
+                        elif r.core.capture_running():
+                            r.services.pc.live.hands_free = True
                     should_cancel = previous != r.services.thread_id or (changed and restart)
                 except Exception:
-                    if changed:
+                    if changed and not r.native:
                         r.core.microphone = old
                     if restart and r.capture(False):
-                        r.capture(True)
+                        if r.native:
+                            r.capture(True, microphone=old)
+                        else:
+                            r.capture(True)
                     raise
             if should_cancel and hasattr(r, "cancel_dialogue"):
                 try:
                     r.cancel_dialogue()
                 except Exception:
                     pass
+            wm = getattr(self, "window_manager", None)
+            if getattr(wm, "command_bar", None):
+                wm.command_bar._signal()
             return {"ok": True}
         except ValueError as exc:
             return {"error": str(exc)}
@@ -466,6 +626,9 @@ class DesktopAPI:
                         services.reset_thread()
                     if hasattr(self._runtime, "cancel_dialogue"):
                         self._runtime.cancel_dialogue()
+            bar = getattr(getattr(self, "window_manager", None), "command_bar", None)
+            if bar:
+                bar._signal()
             return {"keys": keys, "reset": reset}
         except ValueError as exc:
             return {"error": str(exc)}

@@ -36,9 +36,29 @@ fn publish(message: &str) -> PyResult<()> {
     Ok(())
 }
 #[pyfunction]
-#[pyo3(signature=(model,wake=None))]
-fn configure_capture(model: String, wake: Option<String>) -> PyResult<()> {
-    audio::configure(model, wake).map_err(fail)
+#[pyo3(signature=(model,wake=None,microphone=None,stream_id=None))]
+fn configure_capture(
+    py: Python,
+    model: String,
+    wake: Option<String>,
+    microphone: Option<String>,
+    stream_id: Option<u64>,
+) -> PyResult<()> {
+    py.allow_threads(|| audio::configure(model, wake, microphone.unwrap_or_default(), stream_id))
+        .map_err(fail)
+}
+#[pyfunction]
+fn audio_inputs(py: Python) -> PyResult<(Vec<String>, String)> {
+    py.allow_threads(audio::audio_inputs).map_err(fail)
+}
+#[pyfunction]
+fn audio_input_info(py: Python, name: String) -> PyResult<(String, u32, u16)> {
+    py.allow_threads(|| audio::audio_input_info(&name))
+        .map_err(fail)
+}
+#[pyfunction]
+fn active_input(py: Python) -> String {
+    py.allow_threads(audio::active_input)
 }
 #[pyfunction]
 fn set_speech_pause(milliseconds: u32) -> PyResult<()> {
@@ -127,6 +147,7 @@ fn capture_screen(py: Python, timeout_ms: u32) -> PyResult<(u32, u32, PyObject)>
 }
 pub fn register(m: &PyModule) -> PyResult<()> {
     m.add("API_VERSION", 1)?;
+    m.add("LIVE_STT", true)?;
     macro_rules! export {
         ($($name:ident),*) => {$(m.add_function(wrap_pyfunction!($name,m)?)?;)*};
     }
@@ -136,6 +157,9 @@ pub fn register(m: &PyModule) -> PyResult<()> {
         publish,
         read_event,
         configure_capture,
+        audio_inputs,
+        audio_input_info,
+        active_input,
         set_speech_pause,
         audio_error,
         capture_running,

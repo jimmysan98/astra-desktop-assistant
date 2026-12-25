@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 
 from .dialogue_memory import LocalReply
 
@@ -13,6 +14,9 @@ _PROGRAMS = {
     "блокнот": "notepad.exe", "калькулятор": "calc.exe",
     "paint": "mspaint.exe", "диспетчер задач": "taskmgr.exe",
     "панель управления": "control.exe",
+}
+_APP_LAUNCH = {
+    "discord": "Discord", "chrome": "Chrome", "edge": "Edge", "firefox": "Firefox", "steam": "Steam",
 }
 _FOLDERS = {
     "проводник": "", "загрузки": "Downloads", "документы": "Documents",
@@ -26,6 +30,7 @@ _PROTOCOLS = {
 }
 _TITLES = {
     "браузер": "браузер", "браузер по умолчанию": "браузер",
+    "браузеров": "браузер", "браузера": "браузер",
     "проводник": "Проводник", "папку загрузок": "загрузки",
     "загрузки": "загрузки", "документы": "документы", "блокнот": "Блокнот",
     "калькулятор": "калькулятор", "пейнт": "Paint", "paint": "Paint",
@@ -35,6 +40,11 @@ _TITLES = {
     "настройки блютуз": "настройки Bluetooth", "настройки bluetooth": "настройки Bluetooth",
     "папку музыка": "музыку", "папку видео": "видео", "папку изображения": "изображения",
     "папку документы": "документы",
+    "дискорд": "discord", "discord": "discord",
+    "хром": "chrome", "google chrome": "chrome", "chrome": "chrome",
+    "эдж": "edge", "microsoft edge": "edge", "edge": "edge",
+    "фаерфокс": "firefox", "firefox": "firefox",
+    "стим": "steam", "steam": "steam",
 }
 _OPEN = re.compile(
     r"(?:(?:пожалуйста|пж)[, ]+)?"
@@ -46,7 +56,9 @@ _OPEN = re.compile(
 
 def desktop_command(phrase: str) -> dict | None:
     # Do not interpret arbitrary paths, extra words or command-line arguments.
-    line = " ".join(phrase.casefold().strip(" .!?").split())
+    line = " ".join(phrase.casefold().strip(" .!").split())
+    if line.endswith("?") and re.match(r"(?:(?:пожалуйста|пж)[, ]+)?(?:ты )?(?:можешь|можно|сможешь)\b", line):
+        line = line[:-1].rstrip()
     if line in {"выдели область экрана", "сделай снимок области экрана"}:
         title = "ножницы"
     else:
@@ -57,16 +69,36 @@ def desktop_command(phrase: str) -> dict | None:
         if title in ("музыку", "видео") and "включи" in line.split():
             return None
         if (title != "браузер" and title.lower() not in _PROGRAMS
-                and title.lower() not in _FOLDERS and title.lower() not in _PROTOCOLS):
+                and title.lower() not in _FOLDERS and title.lower() not in _PROTOCOLS
+                and title.lower() not in _APP_LAUNCH):
             return None
+    reply_title = _APP_LAUNCH.get(title.lower(), title)
     return dict(phrase=phrase, action="desktop", target=title.lower(), enabled=True,
-                reply=f"Сейчас открою {title}.")
+                reply=f"Сейчас открою {reply_title}.")
 
 
 def open_desktop(target: str) -> str:
     if target == "браузер":
         # Launch the user's HTML handler without a shell or any network request.
-        path = Path(__file__).resolve().parents[1] / "ui" / "browser_start.html"
+        from .config import UI_DIR
+        path = UI_DIR / "browser_start.html"
+    elif target in _APP_LAUNCH:
+        from .pc_apps import find_app_executable
+        cmd = find_app_executable(target)
+        if not cmd:
+            return "Не удалось найти приложение на компьютере."
+        if len(cmd) == 1:
+            os.startfile(cmd[0])
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+        return "Готово."
     elif target in _FOLDERS:
         path = Path.home() / _FOLDERS[target]
     elif target in _PROGRAMS:

@@ -30,6 +30,59 @@ _SILERO_PROSODY = {
     "happy": ("105%", "+5%"), "sad": ("92%", "-6%"),
     "angry": ("108%", "-3%"), "surprised": ("104%", "+9%"),
 }
+_HAS_CYRILLIC_RE = re.compile(r"[а-яё]", re.I)
+_SILERO_EXTRA_WORDS = {
+    "ctrl": "контрол", "alt": "альт", "shift": "шифт", "tab": "таб",
+    "enter": "энтер", "esc": "эскейп", "escape": "эскейп", "backspace": "бэкспейс",
+    "delete": "делит", "space": "пробел", "home": "хоум", "end": "энд",
+    "pageup": "пейдж ап", "pagedown": "пейдж даун", "vscode": "ви эс код",
+    "notepad": "блокнот", "whatsapp": "вотсап", "viber": "вайбер",
+    "kujira": "куджира", "url": "адрес",
+}
+_SILERO_EXTRA_RE = re.compile(
+    r"(?<![A-Za-zА-Яа-яЁё])(" + "|".join(_SILERO_EXTRA_WORDS) + r")(?![A-Za-zА-Яа-яЁё])",
+    re.I,
+)
+_SILERO_ALLOWED_RE = re.compile(r"[^А-Яа-яЁё\x00\s.,!?;:—–\-()]+")
+_VALID_STRESS_RE = re.compile(r"(?<!\+)\+(?=[аеёиоуыэюяАЕЁИОУЫЭЮЯ])")
+
+
+def sanitize_for_silero(text: str) -> str:
+    """Turn arbitrary LLM markdown/math/shortcuts/emoji text into safe Russian for Silero v5."""
+    if not text:
+        return ""
+    s = text.replace("\r\n", "\n").replace("\r", "\n")
+    # Strip markdown fenced code blocks' fences while keeping short code readable.
+    s = re.sub(r"```[a-zA-Z0-9_+-]*\n?", " ", s)
+    s = s.replace("```", " ")
+    # Markdown links [label](url) -> label; raw URLs -> "ссылка".
+    s = re.sub(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)", r"\1", s, flags=re.I)
+    s = re.sub(r"https?://\S+", "ссылка", s, flags=re.I)
+    # Strip leading markdown headings, blockquotes, and list bullets per line.
+    s = re.sub(r"(?m)^\s*(?:#{1,6}\s+|>\s*|[-*•●◦▪]+\s+)", "", s)
+    # Protect C++ before replacing '+' operators.
+    s = re.sub(r"(?<![A-Za-z0-9])c\+\+(?![A-Za-z0-9])", "си плюс плюс", s, flags=re.I)
+    # Expand math operators & keyboard chord '+' before stripping markdown symbols.
+    s = re.sub(r"(\d)\s*[*×·]\s*(\d)", r"\1 умножить на \2", s)
+    s = re.sub(r"(\d)\s*[÷/]\s*(\d)", r"\1 разделить на \2", s)
+    s = re.sub(r"(\d)\s*\^\s*(\d)", r"\1 в степени \2", s)
+    s = re.sub(r"(\d)\s*=\s*(\d)", r"\1 равно \2", s)
+    s = re.sub(r"(\d)\s*\+\s*(\d)", r"\1 плюс \2", s)
+    s = re.sub(r"(?<=[A-Za-zА-Яа-яЁё0-9])\s*\+\s*(?=[A-Za-zА-Яа-яЁё0-9])", " плюс ", s)
+    s = _SILERO_EXTRA_RE.sub(lambda m: _SILERO_EXTRA_WORDS[m.group(1).lower()], s)
+    # Strip markdown emphasis/code/symbol syntax that crashes Silero's emphasis or '^' parser.
+    s = re.sub(r"[*`#~_^]+", " ", s)
+    s = normalize_russian(s, silero=True)
+    # Preserve only valid Silero '+vowel' stress markers; remove stray '+' and non-Cyrillic symbols/emoji.
+    s = _VALID_STRESS_RE.sub("\x00", s)
+    s = _SILERO_ALLOWED_RE.sub(" ", s)
+    s = s.replace("\x00", "+")
+    s = re.sub(r"([.!?])\1+", r"\1", s)
+    return " ".join(s.split())
+
+
+def _has_speakable_silero(text: str) -> bool:
+    return bool(_HAS_CYRILLIC_RE.search(sanitize_for_silero(text)))
 
 
 def is_system_phrase(text: str) -> bool:
@@ -244,14 +297,30 @@ class SpeechSynthesizer:
                     pass
 
     async def _stream(self, backend: str, text: str, emotion: str, voice: str) -> AsyncIterator[PcmChunk]:
-        text = normalize_russian(text, silero=backend == "silero")
+        if backend == "silero":
+            text = sanitize_for_silero(text)
+        else:
+            text = normalize_russian(text, silero=False)
         if backend == "edge":
             async with aclosing(_edge(text, emotion, voice)) as stream:
                 async for chunk in stream:
                     yield chunk
             return
         for clause in _clauses(text):
-            pcm, rate = await asyncio.to_thread(self._synthesize, backend, clause, emotion, voice)
+            if backend == "silero" and not _HAS_CYRILLIC_RE.search(clause):
+                continue
+            try:
+                pcm, rate = await asyncio.to_thread(self._synthesize, backend, clause, emotion, voice)
+            except (ValueError, KeyError):
+                if backend != "silero":
+                    raise
+                plain = " ".join(re.sub(r"[^А-Яа-яЁё ]+", " ", clause).split())
+                if not _HAS_CYRILLIC_RE.search(plain):
+                    continue
+                try:
+                    pcm, rate = await asyncio.to_thread(self._synthesize, backend, plain, "neutral", voice)
+                except (ValueError, KeyError):
+                    continue
             if not pcm:
                 raise RuntimeError("Local TTS returned no audio")
             for chunk in _chunks(pcm, rate):
@@ -281,6 +350,8 @@ class SpeechSynthesizer:
         pending, emitted = [], 0
         failures = []
         for backend in backends:
+            if backend == "silero" and not _has_speakable_silero(text):
+                return
             try:
                 async with aclosing(self._stream(backend, text, emotion, voice)) as stream:
                     async for chunk in stream:
@@ -290,6 +361,8 @@ class SpeechSynthesizer:
                         await asyncio.sleep(0)
                         yield chunk
                 if not emitted:
+                    if backend == "silero":
+                        return
                     raise RuntimeError("No PCM received")
             except Exception as exc:
                 if emitted:

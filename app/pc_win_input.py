@@ -40,7 +40,7 @@ class _MouseOrigin(ct.Structure):
                 ("time", wt.DWORD), ("tag", ct.c_size_t)]
 
 
-_KEY = {"ctrl": 0x11, "shift": 0x10, "enter": 13, "tab": 9, "escape": 27, "space": 32,
+_KEY = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "f5": 0x74, "enter": 13, "tab": 9, "escape": 27, "space": 32,
         "backspace": 8, "delete": 46, "home": 36, "end": 35, "pageup": 33,
         "pagedown": 34, "left": 37, "up": 38, "right": 39, "down": 40}
 _GUARD_ERROR = "Контроль вмешательства недоступен. Управление ПК остановлено."
@@ -74,11 +74,15 @@ class WinInput:
         user.PostThreadMessageW.argtypes = [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM]
         user.GetMessageW.argtypes = [ct.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
         user.PeekMessageW.argtypes = [*user.GetMessageW.argtypes, wt.UINT]
+        user.SetTimer.argtypes = [wt.HWND, ct.c_size_t, wt.UINT, ct.c_void_p]
+        user.SetTimer.restype = ct.c_size_t
+        user.KillTimer.argtypes = [wt.HWND, ct.c_size_t]
         user.DispatchMessageW.argtypes = [ct.POINTER(wt.MSG)]
         user.DispatchMessageW.restype = ct.c_ssize_t
+        user.GetForegroundWindow.restype = wt.HWND
 
     @contextmanager
-    def watch(self, cancel):
+    def watch(self, cancel, *, independent=()):
         """Only live during execution, including waits for a model. Never suppress a message."""
         _check(cancel)
         ready, closing = threading.Event(), threading.Event()
@@ -88,16 +92,22 @@ class WinInput:
             @self.callback_type
             def notify(code, message, pointer):
                 if code == 0:
-                    event = origin.from_address(pointer)
-                    if not (event.flags & injected and event.tag == self.tag):
+                    if independent:
+                        # Only Esc. No mouse hook and no recording of other keys.
+                        if message in (0x100, 0x104) and wt.DWORD.from_address(pointer).value == 27:
+                            cancel.set()
+                    elif not self._ours(origin.from_address(pointer), injected):
                         cancel.set()
                 return user.CallNextHookEx(None, code, message, pointer)
             return notify
 
         def worker():
             hooks = []
+            timer = 0
             try:
-                monitor = [(13, callback(_KeyOrigin, 0x10)), (14, callback(_MouseOrigin, 1))]
+                monitor = [(13, callback(_KeyOrigin, 0x10))]
+                if not independent:
+                    monitor.append((14, callback(_MouseOrigin, 1)))
                 msg = wt.MSG()
                 user.PeekMessageW(ct.byref(msg), None, 0, 0, 0)
                 for kind, proc in monitor:
@@ -105,23 +115,56 @@ class WinInput:
                     if not hook:
                         return
                     hooks.append(hook)
+                # Windows can silently drop a timed-out hook. Keep a second
+                # path for a held Esc on this message pump, including while
+                # the model is slow. It never intercepts a physical key.
+                if hasattr(user, "SetTimer"):
+                    timer = user.SetTimer(None, 0, 30, None)
+                if independent and not timer:
+                    return
+                escape_down = False
                 ready.set()
                 while not closing.is_set() and user.GetMessageW(ct.byref(msg), None, 0, 0) > 0:
+                    if timer and msg.message == 0x0113 and msg.wParam == timer:  # WM_TIMER
+                        pressed = self.api.GetAsyncKeyState(_KEY["escape"]) < 0
+                        if (pressed and escape_down) or (independent and user.GetForegroundWindow() in independent):
+                            cancel.set()
+                        escape_down = pressed
+                        continue
                     user.DispatchMessageW(ct.byref(msg))
             finally:
                 if not closing.is_set():
                     cancel.set()
+                if timer:
+                    user.KillTimer(None, timer)
                 for hook in hooks:
                     user.UnhookWindowsHookEx(hook)
                 ready.set()
+
+        # A physically held modifier could turn an innocent action into a shortcut.
+        keys = (1, 2, 4, 5, 6, 18, 91, 92, *_KEY.values(), *range(48, 58), *range(65, 91))
+        if independent:
+            keys = (_KEY["escape"],)
+        if not independent and any(self.api.GetAsyncKeyState(vk) < 0 for vk in keys):
+            # Wait BEFORE installing LL hooks so releasing Enter or clicking Send
+            # never fires WM_KEYUP / WM_LBUTTONUP into WH_KEYBOARD_LL / WH_MOUSE_LL.
+            if self.api.GetAsyncKeyState(_KEY["escape"]) >= 0:
+                grace = getattr(self, "release_grace", .45)
+                deadline = time.monotonic() + grace
+                while (any(self.api.GetAsyncKeyState(vk) < 0 for vk in keys)
+                       and time.monotonic() < deadline):
+                    if self.api.GetAsyncKeyState(_KEY["escape"]) < 0:
+                        break
+                    if cancel.wait(.01):
+                        raise InterruptedError
 
         monitor = threading.Thread(name="Astra • отмена ввода", target=worker, daemon=True)
         monitor.start()
         try:
             if not ready.wait(1) or not monitor.is_alive() or cancel.is_set():
                 raise ControlError(_GUARD_ERROR)
-            # A physically held modifier could turn an innocent action into a shortcut.
-            keys = (1, 2, 4, 5, 6, 16, 17, 18, 91, 92, *range(48, 58), *range(65, 91))
+            # Final instant check after hook setup: any key still held or pressed
+            # during hook initialization fails closed and cleans up hooks in finally.
             if any(self.api.GetAsyncKeyState(vk) < 0 for vk in keys):
                 raise ControlError("Отпустите кнопки мыши и клавиши и повторите запрос.")
             yield
@@ -132,6 +175,9 @@ class WinInput:
                 monitor.join(.5)
                 if monitor.is_alive():
                     cancel.set()
+
+    def _ours(self, event, injected):
+        return event.flags & injected and event.tag == self.tag
 
     def _mouse(self, flags, x=0, y=0, data=0):
         return _Input(0, _Payload(mouse=_Mouse(x, y, data, flags, 0, self.tag)))
@@ -144,7 +190,7 @@ class WinInput:
         return self.user.SendInput(len(events), array, ct.sizeof(_Input))
 
     def _press(self, pairs):
-        """One atomic chord, click or UTF-16 code point. Never retry a partial press."""
+        """One atomic chord or click. Never retry a partial press."""
         events = [event for event, _ in pairs] + [up for _, up in reversed(pairs)]
         sent = self._send(events)
         if sent != len(events):
@@ -171,21 +217,41 @@ class WinInput:
             # VK_PACKET supports Unicode independently of keyboard layout or clipboard.
             for char in action["text"]:
                 raw = char.encode("utf-16-le")
+                events = []
                 for i in range(0, len(raw), 2):
                     scan = int.from_bytes(raw[i:i+2], "little")
-                    check()
-                    self._press([(self._key(0, 4, scan), self._key(0, 6, scan))])
+                    events.extend((self._key(0, 4, scan), self._key(0, 6, scan)))
+                # Keep both halves of a surrogate pair in the same SendInput call.
+                check()
+                sent = self._send(events)
+                if sent != len(events):
+                    if sent % 2:
+                        self._send([events[sent]])
+                    raise ControlError("Windows отклонила ввод. Проверьте окно и права приложения.")
         else:
             self._pointer(action, check, cancel)
 
     def _pointer(self, action, check, cancel):
         left, top, width, height = (self.api.GetSystemMetrics(k) for k in (76, 77, 78, 79))
+
+        def at_point(x, y):
+            if self.api.GetCursorPos() != (x, y):
+                raise ControlError("Положение курсора изменилось. Управление у вас.")
+            _check(cancel)
+
         def move(x, y):
             event = self._mouse(0xC001, _absolute(x, left, width), _absolute(y, top, height))
             check((x, y))
             self._single(event)
-            if self.api.GetCursorPos() != (x, y):
-                raise ControlError("Положение курсора изменилось. Управление у вас.")
+            # A queued absolute move can reach the cursor asynchronously.
+            # Read back the position, never issue a compensating move or
+            # click a neighbouring pixel. Physical intervention still wins.
+            for _ in range(3):
+                if self.api.GetCursorPos() == (x, y):
+                    break
+                if cancel.wait(.004):
+                    raise InterruptedError
+            at_point(x, y)
 
         x, y, kind = action["x"], action["y"], action["action"]
         if kind == "drag":
@@ -195,9 +261,11 @@ class WinInput:
             return
         if kind == "scroll":
             check((x, y))
+            at_point(x, y)
             self._single(self._mouse(0x0800, data=action["amount"] * 120))
         elif kind == "drag":
             check((x, y))
+            at_point(x, y)
             self._single(self._mouse(2))
             try:
                 # Absolute deadlines keep Windows timer rounding from accumulating.
@@ -219,7 +287,6 @@ class WinInput:
         else:
             down = 8 if kind == "right_click" else 2
             for _ in range(2 if kind == "double_click" else 1):
-                if self.api.GetCursorPos() != (x, y):
-                    raise InterruptedError
                 check((x, y))
+                at_point(x, y)
                 self._press([(self._mouse(down), self._mouse(down * 2))])

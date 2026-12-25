@@ -96,19 +96,39 @@
                 <p class="chat-feedback" id="chat-feedback" role="status"></p>
                 <div class="composer-tools" id="composer-tools" aria-label="Способ запроса" hidden>
                   <button type="button" id="attach-files"><span data-icon="document"></span>Фото и файлы</button>
-                  <button type="button" id="attach-screen" title="Скрыть окно Астры и снять основной экран"><span data-icon="desktop"></span>Снимок экрана</button>
+                  <button type="button" id="attach-screen" title="Скрыть окно Астры и прикрепить снимок выбранного монитора как файл"><span data-icon="desktop"></span>Снимок экрана</button>
                   <button type="button" id="chat-control-pc"><span data-icon="desktop"></span>Управление ПК</button>
+                  <button type="button" id="chat-messenger"><span data-icon="chat"></span>Мессенджер</button>
+                  <button type="button" data-visual-pc title="Одна задача в одном или нескольких окнах"><span data-icon="spark"></span>Задача на ПК</button>
                   <button type="button" data-prompt="найди в интернете "><span data-icon="globe"></span>Поиск в интернете</button>
                   <button type="button" data-prompt="найди в истории "><span data-icon="search"></span>Поиск в памяти</button>
                   <button type="button" data-prompt="найди файл "><span data-icon="document"></span>Найти файл</button>
                   <button type="button" id="chat-pc-help"><span data-icon="panel"></span>Команды ПК</button>
                   <button type="button" data-task-mode><span data-icon="briefcase"></span>Задачи</button>
-                  <label class="screen-consent"><input type="checkbox" id="screen-cloud" disabled> Отправлять снимки выбранной модели по команде «Сделай скрин» или «Что на экране?» до выхода</label>
+                  <section id="pc-live-settings" class="screen-options" aria-label="Управление ПК" hidden>
+                    <button type="button" id="pc-open-bar"><span data-icon="desktop"></span>Панель Астры</button>
+                    <select class="clay-select" id="pc-live-mode" aria-label="Как управлять ПК">
+                      <option value="direct">Сразу</option>
+                      <option value="background">В фоне</option>
+                      <option value="review">С проверкой</option>
+                    </select>
+                    <button type="button" id="pc-forget-model" hidden>Сбросить доступ модели к окнам</button>
+                  </section>
+                  <section class="screen-options" aria-label="Просмотр экрана">
+                    <select class="clay-select" id="screen-display" aria-label="Монитор для снимков и вопросов об экране" hidden></select>
+                    <label class="screen-consent"><input type="checkbox" id="screen-cloud" disabled aria-describedby="screen-notice"><span id="screen-label">Отправлять снимки выбранной модели по запросу об экране</span></label>
+                    <div id="screen-notice" hidden></div>
+                    <button type="button" id="screen-start" aria-describedby="screen-notice" hidden><span data-icon="desktop"></span>Режим экрана на 10 минут</button>
+                  </section>
+                </div>
+                <div id="screen-active" hidden>
+                  <strong>Режим экрана</strong><span id="screen-summary"></span><time id="screen-time"></time>
+                  <button type="button" id="screen-stop" title="Можно сказать «Выключи режим экрана»">Выключить</button>
                 </div>
                 <input id="chat-file-picker" type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp,.bmp,.pdf,.docx,.txt,.md,.csv,.tsv,.log,.json,.xml,.yaml,.yml,.py,.js,.ts,.css,.html,.sql,.ini,.toml,.cpp,.cs">
                 <div class="chat-files" id="chat-files" hidden></div>
                 <p id="file-info" role="status" hidden></p>
-                <p id="pc-hint" hidden>Например, «ПК, прокрути вниз» или «ПК, напечатай Привет». Для остановки нажмите Esc или двигайте мышью.</p>
+                <p id="pc-hint" hidden></p>
                 <dialog id="file-preview" aria-labelledby="preview-name">
                   <header><strong id="preview-name"></strong><button type="button" aria-label="Закрыть просмотр">×</button></header>
                   <div class="preview-body"><img alt="Предпросмотр вложения" hidden><p></p><pre></pre></div>
@@ -130,6 +150,7 @@
                 <div class="home-shortcuts" id="home-shortcuts" aria-label="Быстрые действия">
                   <button type="button" id="btn-last-chat" hidden><span data-icon="arrow"></span>Последний чат</button>
                   <button type="button" id="home-mic-trigger" disabled><span data-icon="mic"></span><span id="home-mic-action">Включить микрофон</span></button>
+                  <button type="button" data-visual-pc title="Одна задача в одном или нескольких окнах"><span data-icon="desktop"></span>Задача на ПК</button>
                   <button type="button" id="home-weather-trigger"><span data-icon="weather"></span>Какая погода?</button>
                   <button type="button" data-prompt="найди в интернете "><span data-icon="globe"></span>Поиск в интернете</button>
                 </div>
@@ -708,20 +729,75 @@
     </footer>
     <div class="toast-container" id="toast-container" aria-live="polite"></div>
   </div>
+  <dialog id="message-draft" aria-labelledby="message-title">
+    <form id="message-form" autocomplete="off">
+      <header><span data-icon="chat"></span><h2 id="message-title">Мессенджер</h2></header>
+      <p>Откройте нужный чат на ПК. Перед действием Астра покажет окно и текст.</p>
+      <label>Что сделать
+        <select id="message-operation" class="clay-input">
+          <option value="write">Написать без отправки</option>
+          <option value="send">Написать и отправить</option>
+          <option value="replace">Изменить черновик</option>
+          <option value="send_draft">Отправить черновик</option>
+          <option value="clear">Очистить черновик</option>
+          <option value="edit">Изменить отправленное</option>
+          <option value="delete">Удалить отправленное</option>
+        </select>
+      </label>
+      <label>Название чата для проверки
+        <input class="clay-input" id="message-chat" maxlength="100" placeholder="Можно оставить пустым и проверить по снимку">
+      </label>
+      <label hidden>Ваше сообщение в переписке
+        <input class="clay-input" id="message-original" maxlength="1000" placeholder="Укажите исходный текст целиком">
+      </label>
+      <label>Новый текст
+        <input class="clay-input" id="message-text" maxlength="1000" placeholder="Одна строка до 1000 знаков">
+      </label>
+      <button type="button" id="message-use-answer" class="clay-btn clay-btn-secondary" hidden>Взять последний ответ Астры</button>
+      <p id="message-hint" role="status"></p>
+      <div class="pc-controls">
+        <button id="message-cancel" class="clay-btn clay-btn-secondary" type="button">Отмена</button>
+        <button class="clay-btn clay-btn-accent" id="message-prepare" type="submit">Подставить команду</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="pc-review" aria-labelledby="pc-title" aria-describedby="pc-rule">
-    <header><span data-icon="desktop"></span><h2 id="pc-title">Управление ПК</h2></header>
+    <header><span data-icon="desktop"></span><h2 id="pc-title">Управление ПК</h2><span id="pc-step" hidden></span></header>
+    <div id="pc-modes" role="radiogroup" aria-label="Режим выполнения задачи" hidden>
+      <label><input id="pc-auto" type="radio" name="pc-mode" value="auto">Автоматически</label>
+      <label><input id="pc-guided" type="radio" name="pc-mode" value="guided">По шагам</label>
+    </div>
     <div class="pc-choice">
-      <label for="pc-window">Окно приложения</label>
+      <label id="pc-window-label" for="pc-window">Окно приложения</label>
       <select id="pc-window" class="clay-input" aria-describedby="pc-target"></select>
     </div>
     <div class="pc-body">
       <p id="pc-target"></p>
       <p id="pc-description"></p>
+      <label id="pc-input-choice" hidden>
+        <input id="pc-independent" type="checkbox" aria-describedby="pc-input-hint">
+        <span>Своя мышь и клавиатура Астры<small id="pc-input-hint"></small></span>
+      </label>
+      <section id="pc-others" aria-labelledby="pc-others-label" hidden>
+        <div><span id="pc-others-label">Разрешить переходы в другие окна</span><span id="pc-count" aria-live="polite"></span></div>
+        <div id="pc-window-list"></div>
+      </section>
       <p id="pc-cloud" hidden></p>
+      <label id="pc-remember-label" hidden>
+        <input type="checkbox" id="pc-remember">
+        <span>Запомнить для этой модели<small>При следующих задачах на ПК модель сможет получать снимки или текст активного и названных окон, заголовки, выделение и действия. Доступ можно сбросить в меню «+».</small></span>
+      </label>
       <div id="pc-picture" hidden>
-        <div><img alt="Снимок окна перед действием"><span hidden></span></div>
+        <div>
+          <img alt="Снимок окна перед действием" draggable="false">
+          <svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none"><line vector-effect="non-scaling-stroke"/></svg>
+          <span hidden></span><span id="pc-destination" hidden></span>
+        </div>
       </div>
-      <p id="pc-note"></p>
+      <div class="pc-info">
+        <p id="pc-note"></p>
+        <button id="pc-zoom" type="button" aria-controls="pc-picture" aria-pressed="false" hidden>Увеличить</button>
+      </div>
     </div>
     <div class="pc-controls">
       <p id="pc-rule">После запуска движение мыши или любая клавиша вернёт вам управление.</p>

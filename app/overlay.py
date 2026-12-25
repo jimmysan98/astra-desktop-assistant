@@ -29,11 +29,28 @@ ALT_Z, ALT_SHIFT_Z = 0x4001, 0x4005
 FOREGROUND, MOVESIZEEND, LOCATION = 3, 11, 0x800B
 SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOMOVE, SWP_ASYNCWINDOWPOS = 16, 1, 2, 0x4000
 GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
+WS_EX_NOACTIVATE = 0x08000000
 SWP_NOZORDER, SWP_FRAMECHANGED = 0x0004, 0x0020
 MIN_WINDOW_HEADROOM = 108
 WINDOWS = sys.platform == "win32"
+_IGNORED_FOREGROUND_CLASSES = frozenset({
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "TaskListThumbnailWnd",
+    "NotifyIconOverflowWindow",
+    "MultitaskingViewFrame",
+})
+_IGNORED_COREWINDOW_EXES = frozenset({
+    "textinputhost.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+})
 
 Rect = Tuple[int, int, int, int]
 SEAT_RATIO = 0.64
@@ -43,6 +60,7 @@ TASKBAR_SEAT_ZOOM = 2.5
 LYING_RATIO = 0.72
 LYING_ASPECT = 1.65
 WALK_HEIGHTS_PER_SECOND = 0.38
+BAR_WIDTH, BAR_HEIGHT, BAR_EXPANDED = 548, 94, 318
 
 
 def initial_pose(anchor: str) -> str:
@@ -164,12 +182,16 @@ def seat_viewport(figure: Rect, base: Tuple[int, int], bounds: Rect):
     return (left, top, width, height), ((x-left)/width, (y-top)/height, w/width, h/height)
 
 
-def control_viewport(figure: Rect, base: Tuple[int, int], bounds: Rect, headroom: int, min_width: int = 0):
+def control_viewport(figure: Rect, base: Tuple[int, int], bounds: Rect, headroom: int,
+                     min_width: int = 0, caption_space: int = 0):
     """Extend the transparent host above the figure, keeping the actual seat and feet fixed."""
     x, y, w, h = figure
     bounds_w = max(1, bounds[2] - bounds[0])
     bounds_h = max(1, bounds[3] - bounds[1])
     target_w = min(bounds_w, max(base[0], round(headroom * 4.6), min_width))
+    # Give speech room in the transparent host without moving the figure,
+    # changing the draggable bounds or resizing the WebView on every clause.
+    headroom += caption_space
     target_h = min(bounds_h, base[1] + headroom)
     host, _ = seat_viewport((x, y - headroom, w, h + headroom), (target_w, target_h), bounds)
     left, top, width, height = host
@@ -178,6 +200,60 @@ def control_viewport(figure: Rect, base: Tuple[int, int], bounds: Rect, headroom
     fw = max(0.0, min(1.0 - fx, w / width))
     fh = max(0.0, min(1.0 - fy, h / height))
     return host, (fx, fy, fw, fh)
+
+
+def panel_height(work, scale, expanded, extra=0):
+    space = work[3] - work[1]
+    base = BAR_EXPANDED if expanded else (BAR_HEIGHT + max(0, min(88, int(extra))))
+    height = round(base * scale)
+    if expanded or extra > 0:
+        # Even on a short, high-DPI display leave a visible part of the
+        # avatar. The panel scrolls vertically where it cannot fit in full.
+        height = min(height, max(round(205 * scale), space - round(118 * scale)))
+    return min(height, max(1, space - 2 * round(6 * scale)))
+
+
+def panel_headroom(work, scale, expanded, extra=0):
+    return min(panel_height(work, scale, expanded, extra=extra) + round(12 * scale), max(1, work[3] - work[1] - 1))
+
+
+def command_bar_rect(host, viewport, work, scale, anchor=None, expanded=False, extra=0):
+    """Place a focusable companion window immediately above the rendered head.
+
+    Both WebViews share physical desktop coordinates. The avatar reports only
+    a relative point so neither a DPI change nor a negative monitor origin
+    can move an interactive control off the screen.
+    """
+    left, top, right, bottom = work
+    margin = round(6 * scale)
+    width = min(round(BAR_WIDTH * scale), max(1, right - left - 2 * margin))
+    height = panel_height(work, scale, expanded, extra=extra)
+    x, y, w, h = host
+    cx, above = anchor or (viewport[0] + viewport[2] * .5, viewport[1])
+    px = round(x + cx * w - width * .5)
+    py = round(y + above * h) - height
+    if expanded:
+        # A point reported by the previous WebView size may be in flight.
+        py = min(py, round(y + viewport[1] * h) - height)
+    return (max(left + margin, min(right - margin - width, px)),
+            max(top + margin, min(bottom - margin - height, py)), width, height)
+
+
+def clear_pointer_path(host, panel, bounds, points):
+    """Move the two Astra surfaces together, without changing a saved position."""
+    left = min(host[0], panel[0])
+    top = min(host[1], panel[1])
+    right = max(host[0] + host[2], panel[0] + panel[2])
+    bottom = max(host[1] + host[3], panel[1] + panel[3])
+    x, y = zip(*points)
+    gap = 16
+    for dx, dy in ((bounds[0] - left, 0), (bounds[2] - right, 0),
+                   (0, bounds[1] - top), (0, bounds[3] - bottom)):
+        if (right + dx <= min(x) - gap or left + dx > max(x) + gap or
+                bottom + dy <= min(y) - gap or top + dy > max(y) + gap):
+            return tuple((l + dx, t + dy, w, h) for l, t, w, h in (host, panel))
+    # The input guard still rejects any covered point on a small monitor.
+    return host, panel
 
 
 class DesktopMotion:
@@ -222,7 +298,7 @@ class DesktopMotion:
                 self.progress = 1 - abs(1 - phase)
                 self.direction = 1 if phase < 1 else -1
                 left = work[0] + margin + round(span * self.progress)
-            else:
+            if not visible or span <= 0:
                 pose = "standing"
         elif mode in TASKBAR_REST:
             # Preserve the previous screen position when the character rests.
@@ -237,6 +313,16 @@ class MonitorInfo(ct.Structure):
 
 def _rect(r) -> Rect:
     return r.left, r.top, r.right, r.bottom
+
+
+def _monitor_dpi(monitor, hwnd):
+    """The destination monitor is authoritative during an asynchronous move."""
+    if WINDOWS and _get_monitor_dpi and isinstance(monitor, int) and monitor:
+        x, y = wt.UINT(), wt.UINT()
+        if _get_monitor_dpi(monitor, 0, ct.byref(x), ct.byref(y)) == 0 and x.value:
+            return x.value
+    fallback = getattr(user, "GetDpiForWindow", None)
+    return (fallback(wt.HWND(hwnd)) or 96) if fallback else 96
 
 
 HWND_TOPMOST = wt.HWND(-1) if WINDOWS else None
@@ -278,6 +364,12 @@ def _configure_win32_apis(user_dll, kernel_dll) -> None:
 
     user_dll.IsIconic.argtypes = (wt.HWND,)
     user_dll.IsIconic.restype = wt.BOOL
+
+    user_dll.IsWindow.argtypes = (wt.HWND,)
+    user_dll.IsWindow.restype = wt.BOOL
+
+    user_dll.IsWindowVisible.argtypes = (wt.HWND,)
+    user_dll.IsWindowVisible.restype = wt.BOOL
 
     user_dll.SetWinEventHook.argtypes = (wt.DWORD, wt.DWORD, wt.HANDLE, _WinEvent, wt.DWORD, wt.DWORD, wt.DWORD)
     user_dll.SetWinEventHook.restype = wt.HANDLE
@@ -327,6 +419,12 @@ if WINDOWS:
     user = ct.WinDLL("user32", use_last_error=True)
     kernel = ct.WinDLL("kernel32", use_last_error=True)
     dwm = ct.WinDLL("dwmapi")
+    try:
+        _get_monitor_dpi = ct.WinDLL("shcore").GetDpiForMonitor
+        _get_monitor_dpi.argtypes = (wt.HANDLE, ct.c_int, ct.POINTER(wt.UINT), ct.POINTER(wt.UINT))
+        _get_monitor_dpi.restype = ct.c_long
+    except (OSError, AttributeError):
+        _get_monitor_dpi = None
     dwm.DwmGetWindowAttribute.argtypes = (wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD)
     dwm.DwmGetWindowAttribute.restype = ct.c_long
     dwm.DwmSetWindowAttribute.argtypes = (wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD)
@@ -454,6 +552,12 @@ class DesktopOverlay:
         self._figure_origin = None
         self._drag = None
         self._held = False
+        self._bar_anchor = None
+        self._bar_height = BAR_HEIGHT
+        self._base_dpi = None
+        self._bar_applied = None
+        self._bar_shown = True
+        self._avoid = ()
         self._desired = True
         self._shown = True
         self._full = False
@@ -464,6 +568,58 @@ class DesktopOverlay:
         self._base = (420, 600)
         self._applied = None
         self._last_emitted = None
+        # Only the identity of the last external foreground window. No
+        # titles, screenshots, input events or foreground history.
+        self.last_external = None
+
+    def _is_cloaked(self, hwnd) -> bool:
+        if not WINDOWS or dwm is None or not hwnd:
+            return False
+        value = wt.DWORD()
+        # DWMWA_CLOAKED = 14
+        return dwm.DwmGetWindowAttribute(hwnd, 14, ct.byref(value), ct.sizeof(value)) == 0 and bool(value.value)
+
+    @staticmethod
+    def _process_name(pid: int) -> str:
+        try:
+            import psutil
+            return psutil.Process(pid).name().casefold()
+        except Exception:
+            return ""
+
+    def remember_foreground(self, hwnd=None):
+        if not WINDOWS or user is None:
+            return
+        hwnd = hwnd or user.GetForegroundWindow()
+        if not hwnd:
+            return
+        if not user.IsWindow(hwnd) or not user.IsWindowVisible(hwnd) or user.IsIconic(hwnd):
+            return
+        pid = wt.DWORD()
+        tid = user.GetWindowThreadProcessId(hwnd, ct.byref(pid))
+        if not tid or not pid.value or pid.value == os.getpid():
+            return
+        if self._is_cloaked(hwnd):
+            return
+        get_long = getattr(user, "GetWindowLongPtrW", None) or user.GetWindowLongW
+        ex_style = get_long(hwnd, GWL_EXSTYLE)
+        if ex_style & WS_EX_TOOLWINDOW:
+            return
+        if (ex_style & WS_EX_TRANSPARENT) and (ex_style & WS_EX_NOACTIVATE):
+            return
+        rect = wt.RECT()
+        if user.GetWindowRect(hwnd, ct.byref(rect)):
+            if rect.right <= rect.left or rect.bottom <= rect.top:
+                return
+        cls_buf = ct.create_unicode_buffer(128)
+        user.GetClassNameW(hwnd, cls_buf, len(cls_buf))
+        cls_name = cls_buf.value
+        if cls_name in _IGNORED_FOREGROUND_CLASSES:
+            return
+        if cls_name == "Windows.UI.Core.CoreWindow":
+            if self._process_name(pid.value) in _IGNORED_COREWINDOW_EXES:
+                return
+        self.last_external = (hwnd, tid, pid.value)
 
     def start(self, window):
         if not WINDOWS or self.thread or getattr(window, "hidden", False):
@@ -477,6 +633,7 @@ class DesktopOverlay:
             w, h = rect.right - rect.left, rect.bottom - rect.top
             if w > 0 and h > 0:
                 self._base = (w, h)
+                self._base_dpi = _monitor_dpi(user.MonitorFromWindow(self.hwnd, 2), self.hwnd)
                 self._free_origin = (rect.left, rect.top)
         self._stopping.clear()
         self._ready.clear()
@@ -490,6 +647,7 @@ class DesktopOverlay:
         return bool(self.thread and self.thread.is_alive() and not self._stopping.is_set())
 
     def get_state(self) -> dict:
+        bar = getattr(self.manager, "command_bar", None)
         with self._lock:
             return {
                 "anchor": self.anchor,
@@ -504,7 +662,46 @@ class DesktopOverlay:
                 "visible": self._desired,
                 "fullscreen": self._full,
                 "running": self.running,
+                "command_bar": bar is not None,
+                "bar_visible": bool(bar and bar._visible),
+                "bar_height": self._bar_height,
             }
+
+    def position_bar(self, x, y):
+        with self._lock:
+            self._bar_anchor = (x, y)
+        self._schedule()
+
+    def make_room(self, points, cancel):
+        """Only move our own visible obstruction. Never move or hide the target app."""
+        if not points:
+            with self._lock:
+                if not self._avoid:
+                    return
+                self._avoid = ()
+            self._schedule()
+            return
+        if not self.running:
+            return
+        import win32gui
+        surfaces = {self.hwnd, self.manager.command_bar._hwnd}
+
+        def covered():
+            for point in points:
+                hit = win32gui.WindowFromPoint(point)
+                if hit and win32gui.GetAncestor(hit, 2) in surfaces:
+                    return True
+            return False
+
+        if not covered():
+            return
+        with self._lock:
+            self._avoid = points
+        self._schedule()
+        deadline = time.monotonic() + .35
+        while covered() and time.monotonic() < deadline:
+            if cancel.wait(.01):
+                raise InterruptedError
 
     def _emit_ui_state(self) -> None:
         payload = self.get_state()
@@ -516,6 +713,11 @@ class DesktopOverlay:
         for win in (getattr(self.manager, "avatar_win", None), getattr(self.manager, "dashboard_win", None)):
             if win is not None and hasattr(win, "evaluate_js"):
                 try:
+                    # WebViews obtain a fresh snapshot when their bridge starts.
+                    # Never block the positioning thread on an unready sibling.
+                    ready = getattr(getattr(win, "events", None), "_pywebviewready", None)
+                    if ready is not None and not ready.is_set():
+                        continue
                     win.evaluate_js(script)
                 except Exception:
                     pass
@@ -545,6 +747,7 @@ class DesktopOverlay:
             if self.anchor == "free" and self._free_origin is None and self._figure_origin:
                 self._free_origin = self._figure_origin
             self.scale = scale
+            self._bar_anchor = None
             self._applied = None
         self._schedule()
         self._emit_ui_state()
@@ -577,6 +780,7 @@ class DesktopOverlay:
                 self._free_origin = self._figure_origin
             self.anchor = anchor
             self._drag = None
+            self._bar_anchor = None
             if feet is not None and isinstance(feet, (int, float)) and 0.3 <= feet <= 1.0:
                 self.feet = float(feet)
             self.pose = initial_pose(anchor)
@@ -613,22 +817,32 @@ class DesktopOverlay:
         self._interval = interval if self._timer else 0
 
     def _update(self) -> None:
+        bar = getattr(self.manager, "command_bar", None)
+        bar_hwnd = bar._hwnd if bar else None
         with self._lock:
             anchor = self.anchor
             feet = self.feet
             desired = self._desired
-            held = self._held
+            avoid = self._avoid
+            held = self._held or avoid or (bar and (bar._held or bar._expanded))
+            expanded = bool(bar and bar._visible and bar._expanded)
+            extra = 0 if expanded else (getattr(bar, "_extra_height", 0) if bar and bar._visible else 0)
+            bar_anchor = self._bar_anchor
             size_percent = self.scale
             base = tuple(round(d * size_percent / 100) for d in self._base)
             drag = self._drag
             origin = self._free_origin
         target = user.GetForegroundWindow()
+        if bar_hwnd and target == bar_hwnd:
+            # Clicking in the composer must not make the character sit on
+            # its own panel and move it away from the pointer.
+            target = self.last_external[0] if self.last_external else None
         useful = bool(target and target != self.hwnd and not user.IsIconic(target))
         window_rect = None
         if useful:
             name = ct.create_unicode_buffer(100)
             user.GetClassNameW(target, name, len(name))
-            useful = name.value not in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+            useful = name.value not in _IGNORED_FOREGROUND_CLASSES
         if useful:
             rect = wt.RECT()
             # Exclude the invisible resize border from a window's seating edge.
@@ -636,20 +850,28 @@ class DesktopOverlay:
                     or user.GetWindowRect(target, ct.byref(rect))):
                 window_rect = _rect(rect)
         monitor = user.MonitorFromWindow(target if useful and anchor in FOLLOW_FOCUS else self.hwnd, 2)
-        if anchor == "free" and origin and self._applied is None:
-            centre = (origin[0] + base[0] // 2, origin[1] + base[1] // 2)
+        if anchor == "free" and origin:
+            # SetWindowPos is asynchronous and MonitorFromWindow may still
+            # report the old monitor for several successive refreshes.
+            centre = (origin[0] + 1, origin[1] + 1)
             monitor = user.MonitorFromPoint(wt.POINT(*(drag[:2] if drag else centre)), 2)
         info = MonitorInfo()
         info.cbSize = ct.sizeof(info)
         if not user.GetMonitorInfoW(monitor, ct.byref(info)):
             return
         bounds = _rect(info.monitor)
-        work = _rect(info.work)
-        dpi = getattr(user, "GetDpiForWindow", None)
-        scale = (dpi(wt.HWND(self.hwnd)) or 96) / 96 if dpi else 1
-        headroom = min(round(56 * scale), (work[3] - work[1]) // 3)
+        work = available = _rect(info.work)
+        dpi = _monitor_dpi(monitor, self.hwnd)
+        scale = dpi / 96
+        if self._base_dpi and dpi != self._base_dpi:
+            base = tuple(round(d * dpi / self._base_dpi) for d in base)
+        headroom = (panel_headroom(work, scale, expanded, extra=extra) if bar
+                    else min(round(56 * scale), (work[3] - work[1]) // 3))
         work = (work[0], work[1] + headroom, work[2], work[3])
-        full = is_fullscreen_rect(window_rect, bounds)
+        # A maximized app can cover the monitor when the taskbar auto-hides.
+        # In the compact shell this would hide *both* the avatar and the only
+        # command surface on startup. Let the user control them with Alt+Z.
+        full = bar is None and is_fullscreen_rect(window_rect, bounds)
         show = desired and not full
         where, next_pose, interval = self.motion.step(
             time.monotonic(), anchor, show and not held, work, bounds, window_rect, base, feet,
@@ -668,7 +890,8 @@ class DesktopOverlay:
             x, y, width, height = where
             where = (x, min(y, bounds[3] - height), width, height)
         figure_origin = where[:2]
-        where, viewport = control_viewport(where, base, bounds, headroom, min_width=round(248 * scale))
+        where, viewport = control_viewport(where, base, bounds, headroom, min_width=round(248 * scale),
+                                           caption_space=round(96 * scale))
         self._set_interval(interval)
         with self._lock:
             if self._drag is not drag or self.anchor != anchor or self.scale != size_percent:
@@ -677,6 +900,7 @@ class DesktopOverlay:
                 self._free_origin = figure_origin
                 self._drag = None
             self._full = full
+            self._bar_height = round(panel_height(available, scale, expanded, extra=extra) / scale)
             self.pose = next_pose
             self.viewport = viewport
             self._figure_origin = figure_origin
@@ -685,9 +909,21 @@ class DesktopOverlay:
             user.ShowWindowAsync(self.hwnd, 4 if show else 0)  # SW_SHOWNOACTIVATE / SW_HIDE
             self._shown = show
         flags = SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+        if bar_hwnd:
+            panel = command_bar_rect(where, viewport, available, scale, bar_anchor, expanded, extra=extra)
+            if avoid:
+                where, panel = clear_pointer_path(where, panel, available, avoid)
         if self._applied != where:
             self._applied = where
             user.SetWindowPos(self.hwnd, HWND_TOPMOST, *where, flags)
+        if bar_hwnd:
+            if panel != self._bar_applied:
+                self._bar_applied = panel
+                user.SetWindowPos(bar_hwnd, HWND_TOPMOST, *panel, flags)
+            show_bar = bool(show and bar._visible)
+            if self._bar_shown != show_bar:
+                user.ShowWindowAsync(bar_hwnd, 4 if show_bar else 0)
+                self._bar_shown = show_bar
         self._emit_ui_state()
 
     def _register_hotkey(self) -> str:
@@ -709,6 +945,8 @@ class DesktopOverlay:
 
         @_WinEvent
         def notify(_, event, hwnd, obj, child, thread, when):
+            if event == FOREGROUND:
+                self.remember_foreground(hwnd)
             if hwnd != self.hwnd and (event != LOCATION or (hwnd == follow_window and obj == 0 and child == 0)):
                 self._schedule()
 
@@ -720,6 +958,7 @@ class DesktopOverlay:
                 hook = user.SetWinEventHook(event, event, None, notify, 0, 0, 0)
                 if hook:
                     hooks.append(hook)
+            self.remember_foreground()
             self._ready.set()
             self._schedule()
             self._emit_ui_state()

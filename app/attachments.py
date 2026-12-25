@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cache
 import io
+import math
 from pathlib import Path
 import re
 import threading
@@ -19,6 +21,7 @@ MAX_FILES = 4
 _HANDLE_TTL = 30 * 60
 _MAX_HANDLES = 12
 _MAX_OCR_WORDS = 500
+_capture_lock = threading.Lock()
 IMAGE = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 TEXT = {".txt", ".md", ".csv", ".tsv", ".log", ".json", ".xml", ".yaml", ".yml",
         ".py", ".js", ".ts", ".css", ".html", ".sql", ".ini", ".toml", ".cpp", ".cs"}
@@ -29,11 +32,24 @@ class FileError(ValueError):
 
 
 @dataclass(frozen=True)
+class ScreenView:
+    """One in-memory choice. Replacing it revokes captures still in preparation."""
+    display_id: str = ""
+    cloud: bool = False
+    until: float = 0
+
+    @property
+    def remaining(self):
+        return max(0, math.ceil(self.until - time.monotonic()))
+
+
+@dataclass(frozen=True)
 class Attachment:
     name: str
     text: str
     jpeg: bytes = b""
     note: str = ""
+    description: str = ""
 
     def preview(self, token):
         return dict(token=token, name=self.name, text=self.text, note=self.note,
@@ -91,12 +107,62 @@ def _word_centres(lines):
     return words
 
 
-async def _ocr(image, *, positions=False):
+def _label_centres(lines, label):
+    # Match whole words on a single line, without the cloud OCR word limit.
+    # Distant controls can be recognised as one line. Never bridge a large gap.
+    def token(text):
+        return text.casefold().replace("ё", "е").lstrip("«„“\"'([{").rstrip(",.…:;!?»”\"')]}")
+
+    wanted = [token(word) for word in label.split()]
+    if not wanted or not all(wanted):
+        return []
+    centres = []
+    for line in lines:
+        words = list(line.words)
+        tokens = [token(word.text) for word in words]
+        for i in range(len(tokens) - len(wanted) + 1):
+            if tokens[i:i + len(wanted)] != wanted:
+                continue
+            boxes = [word.bounding_rect for word in words[i:i + len(wanted)]]
+            if any(b.x < a.x or b.x - a.x - a.width > max(a.height, b.height)
+                   for a, b in zip(boxes, boxes[1:])):
+                continue
+            # Aim inside a word, never in the space between two controls.
+            box = max(boxes, key=lambda rect: rect.width)
+            centres.append((round(box.x + box.width / 2), round(box.y + box.height / 2)))
+            if len(centres) == 2:
+                return centres
+    return centres
+
+
+@cache
+def _ocr_bindings():
+    # On Windows the first import of ONNX Runtime 1.22.1 can fail after WinRT
+    # OCR initialises. Load the voice binding lazily, before the first OCR call.
+    # No VAD session or audio device is opened, and OCR works without the binding.
+    try:
+        import onnxruntime  # noqa: F401
+    except (ImportError, OSError):
+        pass
     from winrt.windows.globalization import Language
     from winrt.windows.graphics.imaging import BitmapPixelFormat, SoftwareBitmap
     from winrt.windows.media.ocr import OcrEngine
     from winrt.windows.storage.streams import DataWriter
+    return Language, BitmapPixelFormat, SoftwareBitmap, OcrEngine, DataWriter
 
+
+def prepare_ocr():
+    """Import only. Don't create WinRT objects, read windows or open devices."""
+    try:
+        _ocr_bindings()
+    except Exception:
+        # Optional components can be unavailable. The actual operation will
+        # retry the import and report the usual user-facing error.
+        pass
+
+
+async def _ocr(image, *, positions=False, label=None):
+    Language, BitmapPixelFormat, SoftwareBitmap, OcrEngine, DataWriter = _ocr_bindings()
     engine = OcrEngine.try_create_from_language(Language("ru")) or OcrEngine.try_create_from_user_profile_languages()
     if not engine:
         return ""
@@ -105,6 +171,8 @@ async def _ocr(image, *, positions=False):
     with SoftwareBitmap(BitmapPixelFormat.GRAY8, *image.size) as bitmap:
         bitmap.copy_from_buffer(writer.detach_buffer())
         result = await engine.recognize_async(bitmap)
+        if label is not None:
+            return _label_centres(result.lines, label)
         if positions:
             # Text-only models need word centres in the same pixel grid as the preview.
             return _word_centres(result.lines)
@@ -131,7 +199,7 @@ def _image(name, image):
         text = ""
     data = io.BytesIO()
     image.save(data, "JPEG", quality=87)
-    note = "" if text else "Текст не распознан. Для описания нужна модель с поддержкой фото."
+    note = ""
     if len(text) > MAX_TEXT:
         note = "Показаны первые 16 000 знаков."
     return Attachment(name, text[:MAX_TEXT], data.getvalue(), note)
@@ -157,17 +225,32 @@ def _wait_for_hide(window):
         raise FileError("Не удалось скрыть окно Астры перед снимком.")
 
 
-def screenshot(window=None):
+def _visible_dashboard(window):
+    """Voice requests must leave a minimized or hidden dashboard as it was."""
+    import win32gui
+    from .window_manager import Win32Utils
+    handle = Win32Utils.get_hwnd(window)
+    if handle and win32gui.IsWindowVisible(handle) and not win32gui.IsIconic(handle):
+        return window
+    return None
+
+
+def screenshot(window=None, *, display_id="", automatic=False):
     from PIL import ImageGrab
-    if window:
-        window.hide()
-    try:
+    from . import displays
+    # Serialize the short hide/grab/show sequence. OCR can take much longer.
+    with _capture_lock:
+        if automatic and window:
+            window = _visible_dashboard(window)
         if window:
-            _wait_for_hide(window)
-        image = ImageGrab.grab()
-    finally:
-        if window:
-            window.show()
+            window.hide()
+        try:
+            if window:
+                _wait_for_hide(window)
+            image = displays.grab(display_id) if display_id else ImageGrab.grab()
+        finally:
+            if window:
+                window.show()
     with image:
         return _image("Снимок экрана.jpg", image)
 
@@ -238,21 +321,32 @@ def screen_request(line):
     line = " ".join(line.lower().replace("ё", "е").split()).strip(" .!?")
     # Match a direct request, never a quote, negation or how-to question.
     line = re.sub(r"^(?:пожалуйста|пж)[, ]+", "", line)
+    line = re.sub(r"^(?:пк|на пк|на компьютере|управление пк)[,: ]+", "", line)
+    if re.fullmatch(r"(?:(?:снимок|скрин(?: ?шот)?) (?:всего |моего )?экрана|покажи (?:весь )?(?:мой )?экран)", line):
+        return True
     if re.fullmatch(
         r"(?:(?:ты )?(?:можешь|сможешь|можно)[, ]+(?:(?:мне|пожалуйста)[, ]+)?сделать|сделай)"
         r"[, ]+(?:(?:мне|пожалуйста|пж)[, ]+){0,2}"
-        r"(?:скрин(?: ?шот)?(?: (?:моего )?экрана)?|снимок (?:моего )?экрана)"
+        r"(?:скрин(?: ?шот)?(?: (?:всего |моего )?экрана)?|снимок (?:всего |моего )?экрана)"
         r"(?:[, ]+(?:пожалуйста|пж|сейчас|в чат|и (?:пришли|отправь|покажи|скинь)(?: его)?(?: мне)?(?: в чат)?))*",
         line):
         return True
     return bool(re.fullmatch(
-        r"(?:(?:посмотри[, ]+|скажи[, ]+)?"
-        r"(?:что|что за ошибка|какая ошибка)(?: (?:сейчас|у меня|ты видишь|видно|происходит|написано|открыто)){0,3}"
-        r" на (?:моем )?экране"
-        r"|(?:посмотри на|проанализируй|опиши|проверь|прочитай) (?:мой )?экран"
+        r"(?:(?:(?:посмотри|глянь|скажи|опиши)[, ]+)?"
+        r"(?:что|что за ошибка|какая ошибка)(?: (?:сейчас|у меня|(?:ты )?видишь|видно|происходит|написано|открыто|изображено)){0,3}"
+        r" на (?:моем |всем )?экране"
+        r"|(?:посмотри(?: на)?|взгляни на|глянь на|проанализируй|опиши|проверь|прочитай)"
+        r" (?:весь )?(?:мой )?экран(?: целиком)?"
         r"|(?:(?:сделай|(?:ты )?(?:можешь|сможешь) сделать) (?:скрин(?: ?шот)?|снимок)(?: экрана)?"
         r" и (?:проанализируй|проанализировать|опиши|объясни|разбери|прочитай|скажи)))"
         r"(?:[,:.?! ]+.+)?", line))
+
+
+def describe_files(files):
+    """Run on a worker for local or text-only analysis. Never upload the pixels."""
+    from .local_vision import describe_image
+    return tuple(replace(f, description=describe_image(f.jpeg)) if f.jpeg and not f.description else f
+                 for f in files)
 
 
 def screen_summary(file):
@@ -261,18 +355,18 @@ def screen_summary(file):
         r"парол|ключ|секрет|код (?:входа|подтверждения)|password|token|api.key|secret|[A-Za-z0-9_-]{30,}",
         s, re.I)]
     if not lines:
-        return "Не удалось выделить читаемый текст на экране."
+        return file.description or "Не удалось выделить читаемый текст на экране."
     for i, line in enumerate(lines):
         if re.search(r"\b(?:ошибк\w*|сбой|не удалось|недоступ\w*|error|failed|exception|warning)\b", line, re.I):
             return "На экране есть сообщение: " + " ".join(lines[i:i+2])[:220]
-    return "На экране вижу текст: " + " · ".join(lines[:5])[:220]
+    return ("На экране вижу текст: " + " · ".join(lines[:5])[:220]
+            + (" " + file.description if file.description else ""))
 
 
 def local_summary(files):
     parts = []
     for file in files:
-        if file.text:
-            parts.append(file.name + " — " + file.text[:350] + ("…" if len(file.text) > 350 else ""))
-        else:
-            parts.append(file.name + " — текст не найден.")
-    return "Локальный просмотр. " + "\n".join(parts) + "\nПолный фрагмент доступен по нажатию на вложение."
+        text = file.text[:350] + ("…" if len(file.text) > 350 else "")
+        detail = " ".join(filter(None, [file.description, text]))
+        parts.append(file.name + " — " + (detail or "Не удалось разобрать содержимое."))
+    return "Локальный просмотр. " + "\n".join(parts) + "\nНажмите на вложение для просмотра."

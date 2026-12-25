@@ -228,6 +228,9 @@ class _FakeWin32User:
             w.iconic = False
         return 1
 
+    def GetLastActivePopup(self, hwnd: int) -> int:
+        return getattr(self._env.windows[hwnd], "popup", hwnd)
+
     def GetGUIThreadInfo(self, tid: int, info_ref: Any) -> int:
         w = next((item for item in self._env.windows.values() if item.tid == tid and item.alive), None)
         if w is None or tid in self._env.gui_thread_fail_tids:
@@ -1028,7 +1031,23 @@ def test_guard_hook_failure_fails_closed_and_unhooks_partial() -> None:
     assert not env2.hooks
 
 
-@pytest.mark.parametrize("vk", [1, 2, 4, 5, 6, 16, 17, 18, 91, 92])
+@pytest.mark.parametrize("kind", ["drag", "scroll", "click", "double_click", "right_click"])
+def test_pointer_drift_during_final_target_check_blocks_button_and_wheel(kind: str) -> None:
+    env = FakeWin32Env()
+    wi = env.make_win_input()
+
+    def guard(point):
+        if env.cursor_pos == point:
+            env.cursor_override = (point[0] + 1, point[1])
+
+    action = dict(action=kind, x=100, y=120, to_x=150, to_y=180, amount=-1)
+    with pytest.raises(ControlError, match="Положение курсора изменилось"):
+        wi.perform(action, guard, threading.Event())
+    inputs = _extract_input_events(env.call_log)
+    assert len(inputs) == 1 and "MOUSE_MOVE" in inputs[0]
+
+
+@pytest.mark.parametrize("vk", [1, 2, 4, 5, 6, 8, 9, 13, 16, 17, 18, 27, 32, 37, 46, 91, 92])
 def test_guard_rejects_physically_held_modifiers_and_mouse_buttons(vk: int) -> None:
     env = FakeWin32Env()
     env.held_vks.add(vk)

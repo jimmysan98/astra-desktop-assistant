@@ -736,8 +736,8 @@ def test_s15_disabled_commands_blocked_in_voice_action_and_manual_run(
         ("скажи секрет", True),
     ],
 )
-def test_s15_disabled_commands_in_pipeline_fall_through_without_launching_apps(
-    tmp_path, safe_core, os_spies, phrase, wake_only
+def test_s15_disabled_commands_in_pipeline_stay_local_without_launching_apps(
+    tmp_path, safe_core, os_spies, phrase, wake_only, monkeypatch
 ):
     svc = AssistantServices(root=tmp_path)
     svc.save(
@@ -745,6 +745,9 @@ def test_s15_disabled_commands_in_pipeline_fall_through_without_launching_apps(
         commands=_disabled_command_set(tmp_path),
     )
     spoken = f"Луна, {phrase}" if wake_only else phrase
+    # This fixture never opens hardware. Simulate a live utterance as in the
+    # PC launch tests. Disabled phrases must not reach a model or the desktop.
+    monkeypatch.setattr(safe_core, "capture_running", lambda: True)
 
     timings, published, llm_calls = _run_pipeline(
         svc,
@@ -756,11 +759,24 @@ def test_s15_disabled_commands_in_pipeline_fall_through_without_launching_apps(
     )
 
     assert timings.status == "text_only"
-    assert len(llm_calls) == 1
-    assert any(
-        ev["type"] == "chat.done" and ev["text"] == "Обычный ответ чата" and ev["cancelled"] is False
-        for ev in published
-    )
+    assert not llm_calls
+    done, = [ev for ev in published if ev["type"] == "chat.done"]
+    assert done["text"] == "Команда отключена." and done["cancelled"] is False
+    assert not any(ev["type"] == "pc.review" for ev in published)
+    user, = [ev for ev in published if ev["type"] == "chat.user"]
+    assert user["local_preview"] and not svc.recent
+    os_spies.assert_zero_system_calls()
+
+
+def test_disabled_command_in_stale_audio_is_dropped_before_routing(tmp_path, safe_core, os_spies, monkeypatch):
+    svc = AssistantServices(root=tmp_path)
+    svc.save(profile=dict(DEFAULT, volume=0), commands=_disabled_command_set(tmp_path))
+    assert not safe_core.capture_running()
+    monkeypatch.setattr(_FakeLLM, "stream", Mock(side_effect=AssertionError("Stale speech reached the model")))
+    with pytest.raises(asyncio.CancelledError):
+        _run_pipeline(svc, safe_core, tmp_path / "stopped_voice.sqlite",
+                      pcm=bytes(320), stt_text="Астра, запусти блокнот")
+    _FakeLLM.stream.assert_not_called()
     os_spies.assert_zero_system_calls()
 
 

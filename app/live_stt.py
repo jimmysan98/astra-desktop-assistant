@@ -118,3 +118,37 @@ class LiveVosk:
         self.model = self.pending = None
         self._set_status("closed")
         self.reset()
+
+
+class NativeSpeech:
+    """Speculate on ordered VAD chunks. Only the final event can yield a transcript."""
+
+    def __init__(self):
+        self.live = LiveVosk()
+        self.prefix = bytearray()
+
+    def reset(self):
+        self.prefix.clear()
+        self.live.reset()
+
+    def feed(self, offset, pcm):
+        if not pcm:
+            self.live.feed(b"")  # release the model on the normal idle timeout
+            return
+        if (offset != len(self.prefix) or len(pcm) % 1024 or
+                len(self.prefix) + len(pcm) > 20 * 16000 * 2 + 1024):
+            self.reset()
+            return
+        self.prefix.extend(pcm)
+        self.live.feed(self.prefix)
+
+    def finish(self, pcm):
+        if not self.prefix or not pcm.startswith(self.prefix):
+            self.reset()
+            return None  # normal buffered recognition handles incomplete or mismatched data
+        self.prefix.clear()
+        return self.live.feed(pcm, final=True)
+
+    def close(self):
+        self.prefix.clear()
+        self.live.close()

@@ -18,6 +18,8 @@ requests>=2.31.0
 
 # Windows Win32 API extensions for window management, tray, and input hooks
 pywin32>=312
+comtypes>=1.4,<2
+Pillow>=11.3,<14
 
 # C Foreign Function Interface for low-level astra_core binding
 cffi>=2.1.1

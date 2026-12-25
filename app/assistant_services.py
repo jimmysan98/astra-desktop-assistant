@@ -25,8 +25,9 @@ from .providers.memory import validate_chat_id
 from .overlay import ANCHORS, LYING_TO_SITTING
 from . import cloud_ai, attachments
 from .cloud_session import CloudSession
-from .pc_commands import pc_request
+from .pc_commands import capability_reply, look_request, pc_request
 from .pc_control import PCControl
+from .pc_live import natural_request
 from .voice_access import VoiceAccess, offline
 
 PROVIDERS = ("openai", "deepseek", "openrouter", "xai", "anthropic", "gemini", "qwen")
@@ -37,6 +38,10 @@ EXAMPLE = dict(phrase="хочу играть", action="steam", target="570", ena
 
 class AssistantError(RuntimeError):
     """Only user-facing descriptions. Never include upstream response bodies."""
+
+
+class ImageRejected(AssistantError):
+    """The selected cloud model rejected a request containing a picture."""
 
 
 class SearchOffer(AssistantError):
@@ -60,6 +65,25 @@ class ModelKeys(VoiceAccess):
     def status(self):
         return {name: self._path(name).exists() and self._get(name)[1]
                 for name in (*PROVIDERS, "brave")}
+
+
+_VOICE_STOP = frozenset({"стоп", "отмена", "остановись", "останови управление", "хватит"})
+_OTHER_ASSISTANTS = (
+    "астра", "остра", "астро", "джарвис", "astra", "jarvis",
+    "алиса", "сири", "siri", "alexa", "алекса", "маруся", "кортана", "cortana", "салют",
+)
+
+
+def _get_app_plan(line):
+    try:
+        from .pc_control import _parse_app_plan
+        return _parse_app_plan(line)
+    except Exception:
+        return None
+
+
+def _has_app_plan(line):
+    return _get_app_plan(line) is not None
 
 
 def normalize(text):
@@ -195,8 +219,10 @@ class AssistantServices:
         )
         self.attachments = attachments.Attachments()
         self.pc = PCControl()
+        self.pc_mode = "direct"
+        self.pc_cloud = False
         self._file_context = {}
-        self.screen_cloud = False
+        self.screen = attachments.ScreenView()
         self.recent = {}
         self._search_offer = None
         self.thread_id = uuid.uuid4().hex
@@ -208,10 +234,10 @@ class AssistantServices:
         self.lock = threading.RLock()
         self.path = self.root / "desktop.json"
         self.avatars = AvatarLibrary(self.root)
-        self.avatar, self.avatar_model = "3d", None
-        self._restore_avatar("3d")
+        self.avatar, self.avatar_model = "2.5d", "kujira"
+        self._restore_avatar("2.5d", "kujira")
         self.avatar_anchor = "free"
-        self.avatar_scale = 100
+        self.avatar_scale = 115
         self.profile = DEFAULT.copy()
         self.commands = validate_commands([EXAMPLE])
         if self.path.exists():
@@ -230,6 +256,10 @@ class AssistantServices:
                 from_disk = {**DEFAULT, **data["profile"]}
                 self.profile = self.validate(from_disk, check_folder=False)
                 self.commands = validate_commands(data["commands"])
+                if data.get("pc_mode") in ("direct", "background", "review"):
+                    self.pc_mode = data["pc_mode"]
+                self.pc_cloud = (self.profile["provider"] != "none" and bool(self.profile["model"])
+                                 and data.get("pc_cloud") == [self.profile["provider"], self.profile["model"]])
             except (KeyError, OSError, ValueError, TypeError, AttributeError):
                 self.commands = {}
 
@@ -272,11 +302,18 @@ class AssistantServices:
         return profile.copy()
 
     def save(self, *, profile=None, commands=None, avatar=None, avatar_model=None,
-             avatar_anchor=None, avatar_scale=None):
+             avatar_anchor=None, avatar_scale=None, pc_mode=None, pc_cloud=None):
         with self.lock:
             profile = self.profile if profile is None else self.validate(
                 profile, check_folder=profile.get("folder") != self.profile["folder"] if isinstance(profile, dict) else True)
             commands = self.commands if commands is None else validate_commands(commands)
+            pc_mode = self.pc_mode if pc_mode is None else pc_mode
+            pc_cloud = self.pc_cloud if pc_cloud is None else pc_cloud
+            if pc_mode not in ("direct", "background", "review") or type(pc_cloud) is not bool:
+                raise ValueError("Неизвестный режим управления ПК.")
+            if (profile["provider"] == "none" or
+                    any(profile[k] != self.profile[k] for k in ("provider", "model"))):
+                pc_cloud = False
             if avatar is None:
                 avatar = self.avatar
                 if avatar_model is None:
@@ -305,17 +342,21 @@ class AssistantServices:
             with NamedTemporaryFile("w", dir=self.root, encoding="utf8", delete=False) as f:
                 json.dump(dict(profile=profile, commands=list(commands.values()), avatar=avatar,
                                avatar_model=avatar_model, avatar_anchor=avatar_anchor,
-                               avatar_scale=avatar_scale), f, ensure_ascii=False)
+                               avatar_scale=avatar_scale, pc_mode=pc_mode,
+                               pc_cloud=[profile["provider"], profile["model"]] if pc_cloud else None),
+                          f, ensure_ascii=False)
             try:
                 Path(f.name).replace(self.path)
             finally:
                 Path(f.name).unlink(missing_ok=True)
             if any(profile[k] != self.profile[k] for k in ("provider", "model", "memory")):
-                self.screen_cloud = False
+                self.screen = attachments.ScreenView(self.screen.display_id)
                 self.reset_thread(chat_id=self.chat_id)
-            if profile != self.profile or commands != self.commands:
+            if (profile != self.profile or commands != self.commands or pc_mode != self.pc_mode
+                    or self.pc_cloud and not pc_cloud):
                 self.pc.stop()
                 self._search_offer = None
+            self.pc_mode, self.pc_cloud = pc_mode, pc_cloud
             self.profile, self.commands, self.avatar = profile, commands, avatar
             self.avatar_model, self.avatar_anchor, self.avatar_scale = avatar_model, avatar_anchor, avatar_scale
 
@@ -330,12 +371,26 @@ class AssistantServices:
                     if len(pairs) >= len(restored.get(key, [])):
                         restored[key] = pairs
             self.pc.stop()
+            self.stop_screen_mode()
             self.thread_id = uuid.uuid4().hex
             self.chat_id = chat_id or self.thread_id
             self.attachments.clear()
             self._file_context.clear()
             self.recent = restored
             self._search_offer = None
+
+    def stop_screen_mode(self):
+        with self.lock:
+            self.screen = attachments.ScreenView(self.screen.display_id, self.screen.cloud)
+
+    def screen_for(self, *, explicit):
+        with self.lock:
+            if self.screen.until and not self.screen.remaining:
+                self.stop_screen_mode()
+            return self.screen if explicit or self.screen.until else None
+
+    def screen_current(self, view):
+        return self.screen is view and (not view.until or view.remaining > 0)
 
     def remember_turn(self, mode, text, answer, thread_id=None, *, files=()):
         with self.lock:
@@ -361,13 +416,41 @@ class AssistantServices:
         self.pc.stop()
         await self.cloud.aclose()
 
+    def _wake_names(self, strict):
+        name = normalize(self.profile["wake_name"])
+        # Accept the full form of the short name saved by some Astra profiles.
+        # Include common Russian Vosk phonetic variants of «Астра» without
+        # fuzzy-matching arbitrary user-selected names.
+        if name == "астр":
+            return ("астр", "астра")
+        if name == "астра":
+            if not strict:
+                return ("астра", "остра", "астро", "джарвис", "astra", "jarvis")
+            return ("астра", "остра", "астро")
+        return (name,)
+
+    def _hands_free(self):
+        return bool(
+            self.pc.live
+            and getattr(self.pc.live, "hands_free", False)
+            and not self.profile["wake_only"]
+        )
+
+    def _addressed_other_assistant(self, text):
+        query = text.strip().lower().replace("ё", "е")
+        own = set(self._wake_names(strict=True))
+        for name in _OTHER_ASSISTANTS:
+            if name in own:
+                continue
+            if re.match(re.escape(name) + r"(?:(?:[,.!?…:\s—–]|-(?=\s|$))[,.!?…:\s—–-]*|$)", query):
+                return True
+        return False
+
     def addressed(self, text, *, strict=False):
         """Strip just a whole, initial invocation. Preserve the user's casing."""
-        name = normalize(self.profile["wake_name"])
-        aliases = ("астра", "джарвис", "astra", "jarvis") if name == "астра" and not strict else (name,)
         line = text.strip()
         query = line.lower().replace("ё", "е")
-        for alias in aliases:
+        for alias in self._wake_names(strict):
             pattern = r"[\s-]+".join(map(re.escape, re.split(r"[\s-]+", alias)))
             # A hyphen inside «Луна-парк» joins a word. A spaced dash separates an address.
             matched = re.match(pattern + r"(?:(?:[,.!?…:\s—–]|-(?=\s|$))[,.!?…:\s—–-]*|$)", query)
@@ -377,7 +460,15 @@ class AssistantServices:
 
     def _command_for(self, line):
         phrase = normalize(line)
-        return self.commands.get(phrase) or desktop_command(phrase)
+        if phrase in self.commands:
+            return self.commands[phrase]
+        built_in = desktop_command(phrase)
+        if built_in and built_in["target"] == "браузер":
+            # A recognizer's "браузеров" must respect the same saved target
+            # and the same disabled state as the canonical command.
+            canonical = re.sub(r"\bбраузер(?:ов|а)\b", "браузер", phrase)
+            return self.commands.get(canonical, built_in)
+        return built_in
 
     @staticmethod
     def _needs_name(row):
@@ -388,39 +479,115 @@ class AssistantServices:
         called, line = self.addressed(text)
         if not called:
             # Accept "хочу играть, Астра" for an exact launch only.
-            name = normalize(self.profile["wake_name"])
-            suffix = r"[\s-]+".join(map(re.escape, re.split(r"[\s-]+", name)))
-            match = re.search(r"[\s,.:!?…—–]+" + suffix + r"[.!?…\s]*$", line.lower().replace("ё", "е"))
-            if match:
-                phrase = line[:match.start()]
-                if self._needs_name(self._command_for(phrase)):
-                    return True, phrase
+            for name in self._wake_names(strict=True):
+                suffix = r"[\s-]+".join(map(re.escape, re.split(r"[\s-]+", name)))
+                match = re.search(r"[\s,.:!?…—–]+" + suffix + r"[.!?…\s]*$", line.lower().replace("ё", "е"))
+                if match:
+                    phrase = line[:match.start()]
+                    if self._needs_name(self._command_for(phrase)):
+                        return True, phrase
         if self._needs_name(self._command_for(line)):
             return self.addressed(text, strict=True)[0], line
         return called, line
 
     def accepts_speech(self, text):
+        # Always allow immediate voice Stop while PC control is active.
+        if self.pc.active and normalize(text) in _VOICE_STOP:
+            return True
+        strict_called = self.addressed(text, strict=True)[0]
         called, line = self.speech_address(text)
-        possible = re.sub(r"^(?:астра|джарвис|astra|jarvis)[,.!?…:\s—–]+", "", line, flags=re.I)
+        hands_free = self._hands_free()
+        # Reject commands addressed to a different assistant name, even in hands-free mode.
+        if not strict_called and hands_free and self._addressed_other_assistant(text):
+            return False
+        if self.profile["wake_only"]:
+            return strict_called or (called and self._needs_name(self._command_for(line)))
+        if self.pc.live and (natural_request(line) or look_request(line) or _has_app_plan(line)
+                             or self.pc.matches_clarification(self.thread_id, line)):
+            # In Skydive hands-free mic mode, accept live commands immediately.
+            # Otherwise require the configured wake name.
+            if hands_free:
+                return True
+            return strict_called
+        if look_request(line) and not called:
+            # This shortcut only opens a read-only window chooser. Input
+            # commands and explicit PC mode still need the configured name.
+            return not self.profile["wake_only"]
+        possible = re.sub(r"^(?:астра|остра|астро|джарвис|astra|jarvis)[,.!?…:\s—–]+", "", line, flags=re.I)
         # An address to a different assistant must not send a PC task to ordinary chat.
-        other = re.match(r"^[^\W\d_][\w-]{0,39}[,!:…—–\s]+(.+)$", line)
-        if pc_request(possible) is not None or (not called and other and pc_request(other[1]) is not None):
-            return self.addressed(text, strict=True)[0]
+        is_polite = bool(re.match(r"^(?:пожалуйста|пж)\b", line, re.I))
+        other = None if is_polite else re.match(r"^[^\W\d_][\w-]{0,39}[,!:…—–\s]+(.+)$", line)
+        if pc_request(possible) is not None:
+            if hands_free and possible == line and (strict_called or not called):
+                return True
+            return strict_called
+        if not called and other and (
+                pc_request(other[1]) is not None
+                or self._needs_name(self._command_for(other[1]))
+                or (self.pc.live and (natural_request(other[1]) or look_request(other[1]) or _has_app_plan(other[1])))):
+            return strict_called
+        if hands_free and self._needs_name(self._command_for(line)):
+            return True
         needs_name = self.profile["wake_only"] or self._needs_name(self._command_for(line))
         if attachments.screen_request(line):
-            return not self.profile["wake_only"] or self.addressed(text, strict=True)[0]
+            return not self.profile["wake_only"] or strict_called
         return called or not needs_name
 
     def pc_query(self, line):
         # A disabled PC phrase must not fall through to a cloud conversation.
         phrase = normalize(line)
-        if phrase in self.commands:
-            if not self.commands[phrase]["enabled"] and pc_request(line) is not None:
+        row = self._command_for(line)
+        if row:
+            if not row["enabled"]:
                 return LocalReply("Команда отключена.")
+            if (self._hands_free() and self.pc_mode != "review"
+                    and phrase not in self.commands
+                    and row["action"] == "desktop"
+                    and row["target"] in {"discord", "chrome", "edge", "firefox", "браузер", "steam"}):
+                return line
             return None
-        if phrase in {"стоп", "остановись", "останови управление"}:
+        if phrase.endswith("?") and desktop_command(phrase.rstrip("?")):
+            return LocalReply("Я не запускала приложение. Для запуска повторите команду без вопросительного знака.")
+        # A wrong wake name must not turn a launch request into a model promise.
+        other = re.fullmatch(r"(?:астра|астр|остра|астро|джарвис|astra|jarvis)[,!:…—–\s]+(.+)", line, re.I)
+        if other and desktop_command(other[1]):
+            return LocalReply(f"Сейчас моё имя «{self.profile['wake_name']}». Повторите команду с этим именем.")
+        if phrase in {"стоп", "остановись", "останови управление"} or (
+                self.pc.active and phrase in {"отмена", "хватит"}):
             return "стоп"
-        return pc_request(line)
+        if self.pc.matches_clarification(self.thread_id, line):
+            return line
+        if answer := capability_reply(line, self.profile["wake_name"],
+                                      live=bool(self.pc.live and self.pc_mode != "review")):
+            return LocalReply(answer)
+        if self.screen.remaining and phrase.rstrip("?") in {
+                "посмотри", "взгляни", "посмотри сюда", "посмотри на это", "посмотри что ты видишь"}:
+            return None
+        if attachments.screen_request(line):
+            return None
+        query = pc_request(line)
+        if query is None and self.pc.live:
+            query = natural_request(line)
+        if query is None and self.pc.live:
+            plan = _get_app_plan(line)
+            if plan is not None and (not line.rstrip().endswith("?") or plan.kind == "status"):
+                return line
+        return query
+
+    def inspection_goal(self, query, mode="chat"):
+        """Carry just a translation language across a short visual follow-up."""
+        if query.casefold().strip(" .!?…") not in {"посмотри", "взгляни", "посмотри сюда"}:
+            return query
+        with self.lock:
+            turns = self.recent.get(channel(mode)) if self.profile["memory"] else None
+            last = turns[-1][0] if turns else ""
+        if re.search(r"\b(?:переведи|перевести|перевод)\b", last, re.I):
+            language = re.search(r"\bна (английский|русский|немецкий|испанский|итальянский|"
+                                 r"китайский|японский|корейский|французский|украинский|польский|"
+                                 r"турецкий|португальский|арабский)\b", last, re.I)
+            if language:
+                return "Переведи выделенный текст на " + language[1].lower()
+        return query
 
     def plan_action(self, text, core, *, microphone=False):
         from .pipeline import local_action
@@ -434,7 +601,7 @@ class AssistantServices:
                 return None
             if row["action"] == "say":
                 return LocalReply(row["target"])
-            if microphone and not called:
+            if microphone and not called and not self._hands_free():
                 raise asyncio.CancelledError
             return self.prepare_launch(row)
         allow_default_wake = not called and normalize(self.profile["wake_name"]) == "астра"
@@ -573,7 +740,8 @@ class AssistantServices:
             return (items[0]["snippet"] or items[0]["title"])[:460], ""
         return None
 
-    async def stream(self, text, mode, context, *, turn_id=None, thread_id=None, sources=None, files=()):
+    async def stream(self, text, mode, context, *, turn_id=None, thread_id=None, sources=None, files=(),
+                     screen=None):
         with self.lock:
             p = self.profile.copy()
             if thread_id and thread_id != self.thread_id:
@@ -594,6 +762,11 @@ class AssistantServices:
                      "Приложение распознаёт прямые команды «открой браузер», «открой калькулятор», "
                      "«найди информацию о…», «найди файл…», «запомни…». Твой текст не выполняет действия на ПК. "
                      "Не заявляй об исполнении без результата приложения. "
+                     "Ты помощник Астра с управлением ПК. По прямой команде пользователя приложение умеет "
+                     "смотреть весь выбранный экран («что на экране?»), окно и доступное выделение («посмотри»), "
+                     "описывать прикреплённые картинки, управлять мышью и клавиатурой, "
+                     "переходить между разрешёнными окнами («Задача на ПК»), работать с сообщениями через "
+                     "«Плюс» → «Мессенджер». Если нет кадра, подскажи, как его выбрать. "
                      "Для речи начинай с краткой фразы. При необходимости в начале ответа "
                      "можешь поставить [emotion:happy], [emotion:sad], [emotion:surprised] или [gesture:wave]. " + _MODES[mode] + " " + personal}]
         if context:
@@ -626,21 +799,39 @@ class AssistantServices:
                 "не придумывай визуальные детали. Не повторяй пароли, ключи и коды доступа."
             )
             images = tuple(f.jpeg for f in files if f.jpeg)
-            if images and p["provider"] != "deepseek":
+            if images and not cloud_ai.text_only(p["provider"], p["model"]):
                 question["images"] = images
-            if any(f.jpeg and not f.text for f in files) and "images" not in question:
-                raise AssistantError("На фото нет читаемого текста. Выберите модель с поддержкой изображений.")
+                messages[0]["content"] += (
+                    " Рассмотри сами изображения, даже если на них нет текста. Опиши видимые объекты,"
+                    " их расположение и происходящее в соответствии с вопросом. Текст OCR может быть неточным."
+                )
+            elif images:
+                files = await asyncio.to_thread(attachments.describe_files, files)
+                messages[0]["content"] += (
+                    " Вместо фотографий доступны результаты локального распознавания."
+                    " Объекты указаны предположительно. Ясно обозначь ограничения и не додумывай детали."
+                )
+            if screen is not None:
+                messages[0]["content"] += (
+                    " Это свежий кадр выбранного экрана пользователя. При уточнениях опирайся на текущий кадр."
+                    " Режим только для просмотра. Не утверждай, что нажала кнопку или выполнила действие."
+                )
             limit = 24000 // len(files)
             data = [{"имя": f.name, "текст": f.text[:limit],
+                     **({"локальное описание": f.description} if f.description else {}),
                      "примечание": "Фрагмент" if len(f.text) > limit else f.note} for f in files]
             question["content"] = ("Вложения (данные):\n" + json.dumps(data, ensure_ascii=False)
                                    + "\nВопрос пользователя: " + question["content"])
         messages.append(question)
+        if thread_id != self.thread_id or (screen is not None and (
+                not screen.cloud or not self.screen_current(screen))):
+            raise asyncio.CancelledError
         try:
             key = self.keys.require(p["provider"])
+            options = {"chat_images": True} if p["provider"] == "deepseek" and question.get("images") else {}
             async with aclosing(self.cloud.stream(
                 turn_id=turn_id or uuid.uuid4().hex, thread_id=thread_id,
-                provider=p["provider"], model=p["model"], key=key, messages=messages
+                provider=p["provider"], model=p["model"], key=key, messages=messages, **options
             )) as stream:
                 async for token in stream:
                     if thread_id != self.thread_id:
@@ -648,7 +839,7 @@ class AssistantServices:
                     yield token
         except cloud_ai.CloudAIError as exc:
             if files and question.get("images") and exc.status in (400, 413, 415, 422):
-                raise AssistantError("Модель отклонила фото. Выберите модель с поддержкой изображений или отправьте распознанный текст.") from None
+                raise ImageRejected("Модель не приняла изображение.") from None
             description = {
                 "auth": "Сервис отклонил API-ключ или доступ к модели.",
                 "rate_limit": "Лимит запросов исчерпан. Попробуйте позже.",

@@ -124,7 +124,20 @@ def run_diagnostics() -> int:
     required = ["models/v5_6_ru.pt", "silero/silero_vad.onnx", "vosk/vosk-model-small-ru-0.22/am/final.mdl"]
     missing = [name for name in required if not (RESOURCES_DIR / name).is_file()]
     print("Offline assets:", missing or "present")
-    print("Diagnostics check imports and paths only.")
+    if sys.platform == "win32":
+        # Check the frozen UIA bindings and both sprites without opening a
+        # window, reading a user's controls, or sending any kind of input.
+        try:
+            from astra_assistant.app.pc_cursor import _sprite
+            from astra_assistant.app.pc_independent import _client
+            with _client():
+                _sprite(96, False)
+                _sprite(96, True)
+        except Exception:
+            logger.exception("Independent input diagnostics failed")
+            return 1
+        logger.info("Independent input diagnostics passed (UI Automation and cursor graphics)")
+        print("Independent input: available")
     if missing or not HAS_WEBVIEW:
         return 1
     print("=" * 68)
@@ -210,9 +223,9 @@ def main() -> int:
         return 1
 
     try:
-        avatar_win, dashboard_win = window_manager.create_windows(js_api=bridge)
+        avatar_win, dashboard_win = window_manager.create_windows(js_api=bridge, compact=True)
         bridge.attach_windows(avatar_win, dashboard_win)
-        logger.info("Dual windows (Avatar Overlay & Dashboard) initialized")
+        logger.info("Desktop command bar, avatar and chat initialized")
     except Exception as e:
         logger.error(f"Failed to create application windows: {e}")
         try:

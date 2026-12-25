@@ -19,6 +19,12 @@ export function initAttachments(bridge, changed, closeTools, toast) {
   const dialog = get('file-preview');
   const pane = document.querySelector('.conversation-main');
   const cloud = get('screen-cloud');
+  const display = get('screen-display');
+  const start = get('screen-start');
+  const active = get('screen-active');
+  const textOnly = () => profile?.provider === 'deepseek' && profile.model !== 'deepseek-flash';
+  let timer;
+  let revision = 0;
   // File contents and temporary handles never enter the serialized chat archive.
   const previews = new Map();
   let pending = [];
@@ -34,7 +40,7 @@ export function initAttachments(bridge, changed, closeTools, toast) {
     image.hidden = !file.image;
     if (file.image) image.src = jpeg(file);
     else image.removeAttribute('src');
-    dialog.querySelector('p').textContent = file.note || (file.image ? 'Распознанный текст' : '');
+    dialog.querySelector('p').textContent = file.note || (file.image && file.text ? 'Распознанный текст' : '');
     dialog.querySelector('pre').textContent = file.text;
     dialog.showModal();
     dialog.querySelector('.preview-body').scrollTop = 0;
@@ -91,8 +97,8 @@ export function initAttachments(bridge, changed, closeTools, toast) {
     tray.hidden = !pending.length;
     tray.replaceChildren(...pending.map(file => card(file, true)));
     const local = offline || profile?.provider === 'none';
-    const hint = local ? 'Локальный просмотр и распознавание текста.' :
-      profile?.provider === 'deepseek' ? 'DeepSeek получит только текст файлов и фото.' :
+    const hint = local ? 'Локальное распознавание текста и объектов.' :
+      textOnly() ? 'DeepSeek получит только текст файлов и фото, а также локальные описания объектов.' :
         'При отправке выбранная модель получит текст и изображения.';
     info.textContent = status || (pending.length ? hint + ' Нажмите на вложение для просмотра.' : '');
     info.hidden = !info.textContent;
@@ -131,31 +137,84 @@ export function initAttachments(bridge, changed, closeTools, toast) {
     }
   }
 
+  function countdown(seconds) {
+    clearInterval(timer);
+    const end = Date.now() + seconds * 1000;
+    function tick() {
+      const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+      active.hidden = !left;
+      start.hidden = Boolean(left) || !bridge()?.set_screen_mode;
+      get('screen-time').textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+      if (!left) clearInterval(timer);
+    }
+    tick();
+    if (seconds > 0) timer = setInterval(tick, 1000);
+  }
+
+  function showScreen(state) {
+    offline = state.offline;
+    cloud.checked = state.enabled;
+    cloud.disabled = !profile || offline || profile.provider === 'none' || Boolean(state.error);
+    const monitors = state.displays || [];
+    display.hidden = !monitors.length || (monitors.length < 2 && !state.error);
+    display.replaceChildren(...monitors.map(m => new Option(m.label, m.id, false,
+      state.selected ? m.id === state.selected : m.primary)));
+    if (state.error && monitors.length) {
+      const prompt = new Option('Выберите экран заново', '', true, true);
+      prompt.disabled = true;
+      display.prepend(prompt);
+      display.value = '';
+    }
+    const payload = textOnly() ? 'распознанный текст и локальное описание объектов без изображения' :
+      'снимок всего монитора и распознанный текст';
+    get('screen-label').textContent = textOnly() ? 'Отправлять модели текст и описание экрана' :
+      'Отправлять снимки экрана выбранной модели';
+    const notice = get('screen-notice');
+    notice.hidden = !bridge()?.set_screen_mode;
+    notice.textContent = '«Что на экране?» — один снимок. В режиме экрана Астра обновляет кадр при каждом вопросе без вложений в чате или голосом. ' +
+      (state.enabled ? `Модель ${profile?.model || profile?.provider || 'в облаке'} получит вопрос, ${payload}. ` :
+        'Текст и объекты распознаются на компьютере. ') +
+      'Ручные снимки отправляются как файлы.';
+    get('screen-summary').textContent = (display.selectedOptions[0]?.text.split(' · ')[0] || 'Основной монитор') +
+      (state.enabled ? ' · В облако — ' + (textOnly() ? 'текст и описание' : 'кадр и текст') : ' · Локально');
+    countdown(state.remaining || 0);
+    if (state.error) toast(state.error);
+  }
+
+  async function refreshScreen(action) {
+    const api = bridge();
+    if (!api?.screen_status && !api?.screen_cloud_status) return;
+    const request = ++revision;
+    cloud.disabled = display.disabled = start.disabled = true;
+    try {
+      const state = action ? await action(api) :
+        api.screen_status ? await api.screen_status() : await api.screen_cloud_status();
+      if (request !== revision) return;
+      showScreen(state);
+      display.disabled = false;
+      start.disabled = Boolean(state.error);
+    } catch {
+      if (request !== revision) return;
+      cloud.checked = false;
+      toast('Не удалось проверить настройки экрана.');
+    }
+  }
+  display.onchange = () => refreshScreen(api => api.select_screen(display.value));
+  start.onclick = async () => {
+    await refreshScreen(api => api.set_screen_mode(true));
+    if (!active.hidden) closeTools();
+  };
+  get('screen-stop').onclick = () => refreshScreen(api => api.set_screen_mode(false));
   window.addEventListener('astra-profile', async ({ detail }) => {
     profile = detail;
-    cloud.disabled = true;
-    if (bridge()?.screen_cloud_status) {
-      try {
-        const state = await bridge().screen_cloud_status();
-        if (profile !== detail) return;
-        offline = state.offline;
-        cloud.checked = state.enabled;
-        cloud.disabled = offline || profile.provider === 'none';
-      } catch { cloud.checked = false; }
-    }
+    await refreshScreen();
     if (!busy && pending.length) refresh();
   });
-  cloud.onchange = async () => {
-    cloud.disabled = true;
-    try {
-      const enabled = await bridge()?.set_screen_cloud(cloud.checked);
-      if (cloud.checked && !enabled) toast('Выберите облачную модель в настройках ИИ.');
-      cloud.checked = Boolean(enabled);
-    } catch {
-      cloud.checked = false;
-      toast('Не удалось изменить настройку.');
-    } finally { cloud.disabled = offline || profile?.provider === 'none'; }
-  };
+  cloud.onchange = () => refreshScreen(async api => {
+    const enabled = await api.set_screen_cloud(cloud.checked);
+    if (cloud.checked && !enabled) toast('Выберите облачную модель в настройках ИИ.');
+    return api.screen_status ? api.screen_status() : {enabled, offline};
+  });
   get('attach-files').onclick = () => picker.click();
   get('attach-screen').onclick = () => add([null], true);
   picker.onchange = () => {
@@ -193,12 +252,16 @@ export function initAttachments(bridge, changed, closeTools, toast) {
     get busy() { return busy; },
     get files() { return pending; },
     render,
+    refreshScreen,
     show(question, files, row) {
       previews.set(question, [...files]);
       if (previews.size > 12) previews.delete(previews.keys().next().value);
       render(question, row?.querySelector('.chat-bubble'));
     },
     reset() {
+      revision++;
+      countdown(0);
+      start.hidden = true;
       generation++;
       previews.clear();
       pending = [];

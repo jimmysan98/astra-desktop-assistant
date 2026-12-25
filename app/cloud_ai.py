@@ -85,12 +85,15 @@ def _images(item):
     return images
 
 
-def pc_uses_ocr(provider: str, model: str) -> bool:
-    # Only the explicitly selected Flash model gets images in a reviewed PC task.
+def text_only(provider: str, model: str) -> bool:
+    # Only the explicitly selected Flash model may receive pictures on DeepSeek.
     return provider == "deepseek" and model != "deepseek-flash"
 
 
-def _request(provider: str, model: str, messages: list[dict], *, pc_mode=False) -> tuple[str, dict]:
+pc_uses_ocr = text_only
+
+
+def _request(provider: str, model: str, messages: list[dict], *, pc_mode=False, chat_images=False) -> tuple[str, dict]:
     model = _model_id(provider, model)
     if not model:
         raise CloudAIError("model")
@@ -104,8 +107,8 @@ def _request(provider: str, model: str, messages: list[dict], *, pc_mode=False) 
         if not isinstance(item, dict) or item.get("role") not in ("system", "user", "assistant"):
             raise CloudAIError("messages")
         if "images" in item:
-            if item is not messages[-1] or (provider == "deepseek" and
-                                            (not pc_mode or pc_uses_ocr(provider, model))):
+            if (item is not messages[-1] or text_only(provider, model)
+                    or (provider == "deepseek" and not (pc_mode or chat_images))):
                 raise CloudAIError("messages")
             images = _images(item)
         role, text = item["role"], item.get("content")
@@ -137,6 +140,8 @@ def _request(provider: str, model: str, messages: list[dict], *, pc_mode=False) 
         for data in encoded:
             contents[-1]["parts"].append({"inlineData": {"mimeType": "image/jpeg", "data": data}})
         payload = {"contents": contents}
+        if pc_mode:
+            payload["generationConfig"] = {"responseMimeType": "application/json"}
         if system:
             payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system)}]}
         return f"{base}/models/{model}:streamGenerateContent?alt=sse", payload
@@ -150,14 +155,24 @@ def _request(provider: str, model: str, messages: list[dict], *, pc_mode=False) 
                 parts.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + data}})
         history[-1]["content"] = parts
     payload = {"model": model, "messages": history, "stream": True}
-    if provider == "deepseek" and pc_mode:
+    if pc_mode and provider != "anthropic":
         payload["response_format"] = {"type": "json_object"}
+    if provider == "deepseek" and pc_mode:
         payload["max_tokens"] = 1024
         if model == "deepseek-flash":
             # A single small action is latency sensitive. Leave ordinary dialogue unchanged.
             payload["thinking"] = {"type": "disabled"}
     if provider == "anthropic":
         payload["max_tokens"] = 4096
+        if pc_mode:
+            # The runtime still validates fields, coordinates, key chords,
+            # mode and granted window numbers for the proposed action.
+            fields = {key: {"type": "integer"} for key in ("x", "y", "to_x", "to_y", "amount", "window")}
+            fields.update({key: {"type": "string"} for key in ("action", "text", "note")})
+            fields["keys"] = {"type": "array", "items": {"type": "string"}}
+            payload["output_config"] = {"format": {"type": "json_schema", "schema": {
+                "type": "object", "properties": fields, "required": ["action"], "additionalProperties": False,
+            }}}
         if system:
             payload["system"] = "\n\n".join(system)
         return base + "/messages", payload
@@ -191,6 +206,11 @@ def _aiohttp():
 _pc_http = ContextVar("pc_http", default=None)
 
 
+def _pc_json(data):
+    # Keep Cyrillic OCR and instructions as UTF-8 on the wire.
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
 @asynccontextmanager
 async def pc_connections():
     """One lazy keep-alive client shared by the sequential pumps of this PC task."""
@@ -218,6 +238,7 @@ async def _session(*, streaming: bool = False, pc_mode=False):
         session = aiohttp.ClientSession(
             timeout=timeout, trust_env=False, cookie_jar=aiohttp.DummyCookieJar(),
             headers={"Accept-Encoding": "identity"}, auto_decompress=False,
+            json_serialize=_pc_json if pc_mode else json.dumps,
         )
         if shared is not None:
             shared.update(module=aiohttp, session=session)
@@ -334,13 +355,14 @@ def _delta(provider: str, event: bytes) -> tuple[str, bool]:
     return delta.get("content") or delta.get("refusal") or "", False
 
 
-async def stream(provider: str, model: str, key: str, messages: list[dict], *, pc_mode=False) -> AsyncIterator[str]:
+async def stream(provider: str, model: str, key: str, messages: list[dict], *,
+                 pc_mode=False, chat_images=False) -> AsyncIterator[str]:
     """Yield answer text, omitting thinking, tools and metadata. No retries."""
     headers = _headers(provider, key)
     headers["Accept"] = "text/event-stream"
-    url, payload = _request(provider, model, messages, pc_mode=pc_mode)
+    url, payload = _request(provider, model, messages, pc_mode=pc_mode, chat_images=chat_images)
     total = 0
-    async with _session(streaming=True, pc_mode=pc_mode and provider == "deepseek") as session:
+    async with _session(streaming=True, pc_mode=pc_mode) as session:
         _online()
         async with session.post(url, headers=headers, json=payload, allow_redirects=False) as response:
             async for event in _events(response):

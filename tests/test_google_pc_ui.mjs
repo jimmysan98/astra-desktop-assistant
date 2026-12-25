@@ -6,6 +6,7 @@ import test from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { edge, openEdge, startBrowser, until } from './dashboard_edge.mjs';
+import { isPCRequest, messageCommandText } from '../ui/dashboard/pc_control.mjs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
@@ -72,6 +73,7 @@ function makeDashboardFixture(initialOpts = {}) {
     openSourceCalls: [],
     jarvisCalls: [],
     pcResolveCalls: [],
+    taskGrants: [],
     pcPreviewCalls: [],
     pcStopCalls: 0,
     unexpectedPcCalls: [],
@@ -94,12 +96,12 @@ function makeDashboardFixture(initialOpts = {}) {
       provider: opts.provider,
       model: opts.model,
       volume: 80,
-      microphone: '',
+      microphone: opts.inputs?.selected || '',
       memory: true,
       web: false,
       auto_city: false,
       offline: opts.offline,
-      native: false,
+      native: Boolean(opts.inputs?.native),
       keys: { deepseek: { saved: true, enabled: true } },
       mcp_url: '',
       mcp_tools: '',
@@ -182,7 +184,7 @@ function makeDashboardFixture(initialOpts = {}) {
       return { ...state.profile };
     },
     get_microphones: async () => [],
-    get_audio_input_state: async () => ({
+    get_audio_input_state: async () => opts.inputs || ({
       devices: [], default: '', selected: '', active: '', running: false, available: false, native: false, error: '',
     }),
     get_voice_access: async () => ({
@@ -266,9 +268,13 @@ function makeDashboardFixture(initialOpts = {}) {
       state.openSourceCalls.push(url);
       return { ok: true };
     },
-    resolve_pc_review: async (token, index) => {
-      state.pcResolveCalls.push({ token, index });
+    resolve_pc_review: async (token, index, independent) => {
+      state.pcResolveCalls.push({ token, index, independent });
       return state.opts.pcResolveResult ?? true;
+    },
+    start_pc_task: async (token, indices, independent) => {
+      state.taskGrants.push({ token, indices, independent });
+      return true;
     },
     pc_preview: async (token) => {
       state.pcPreviewCalls.push(token);
@@ -285,6 +291,18 @@ function makeDashboardFixture(initialOpts = {}) {
       return true;
     },
   };
+
+  if (opts.inputs) {
+    api.save_profile = async profile => {
+      state.apiCalls.push(['save_profile', profile.microphone]);
+      Object.assign(state.profile, profile);
+      return { ok: true };
+    };
+    api.toggle_offline_stt = async on => {
+      state.apiCalls.push(['toggle_offline_stt', on]);
+      return true;
+    };
+  }
 
   if (opts.jarvisAvailable) {
     api.execute_jarvis_action = async (cmd, payload) => {
@@ -1470,6 +1488,334 @@ test('Реальный PC UI Astra (#pc-review, Edge, подмена pywebview/W
   })`);
   await wait(60);
   assert.equal(await page.evaluate('document.getElementById("pc-review").open'), false, 'После кнопки «Остановить» поздний pc.review должен быть заблокирован');
+});
+
+test('PC10 · WASAPI в нативной сборке сохраняет выбранный вход при переподключении', { skip: !existsSync(edge) }, async t => {
+  const mic = 'Microphone (fifine Microphone)';
+  const other = 'Микрофон (2- Fuxi-H3 )';
+  const inputs = { devices: [mic, other], default: other, selected: mic, native: true, running: false, available: true };
+  const page = await openEdgeStable(t, installWith({ inputs, offline: true }), shotsDir);
+  await page.setViewport(1160, 780, 1);
+  await page.navigate('dashboard/dashboard.html');
+  await until(() => page.evaluate('document.getElementById("pf-devices")?.disabled === false'), 'mic ready');
+  await page.evaluate("document.querySelector('[data-tab=settings]').click();" +
+    "[...document.querySelectorAll('#settings-pages button')].find(b=>b.dataset.section===document.getElementById('pf-microphone').closest('section').id).click()");
+  assert.equal(await page.evaluate('document.getElementById("pf-microphone").disabled'), false);
+  assert.equal(await page.evaluate('document.getElementById("pf-microphone").selectedOptions[0].text'), mic);
+  assert.equal(await page.content('#pf-mic-device'), 'Вход WASAPI · ' + mic);
+  await saveShot(page, 'pc10-native-input');
+  const refresh = async devices => {
+    await page.evaluate("window.__pcTest.opts.inputs.devices=" + JSON.stringify(devices) +
+      ";document.getElementById('pf-devices').click()");
+    await until(() => page.evaluate('!document.getElementById("pf-devices").disabled'), 'refresh');
+  };
+  await refresh([other]);
+  assert.equal(await page.evaluate('document.getElementById("pf-microphone").value'), mic);
+  assert.match(await page.content('#pf-mic-device'), /не подключено/u);
+  await refresh([other, mic]);
+  assert.equal(await page.evaluate('document.getElementById("pf-microphone").selectedOptions[0].text'), mic);
+  await page.evaluate("document.getElementById('pf-microphone').value=" + JSON.stringify(other) +
+    ";document.getElementById('pf-save').click()");
+  await until(() => page.evaluate("window.__pcTest.apiCalls.some(r=>r[0]==='save_profile')"), 'saved');
+  assert.equal(await page.evaluate('window.__pcTest.profile.microphone'), other);
+  assert.equal(await page.evaluate("window.__pcTest.apiCalls.some(r=>r[0]==='toggle_offline_stt')"), false);
+});
+
+test('PC10 · выделение, мессенджер и локальные серии распознаются до записи истории', () => {
+  for (const request of ['Посмотри', 'Астра, посмотрю что тут написано я это выделил',
+    'посмотри, что здесь написано. Я это выделила!', 'Переведи выделенный текст на английский',
+    'Посмотри, что я выделил, и переведи это на английский', 'Посмотри и переведи выделенное',
+    'Астра нажмите правую кнопку мыши', 'Нажмите клавишу Энтер',
+    'В окне Телеграма переведи выделенный текст на русский',
+    'Астра, отправь сообщение: Добрый день', 'ПКМ', 'Нажми ЛКМ', 'В окне Telegram напиши сообщение: Привет',
+    'Серия: ЛКМ 50 50; нажми Ctrl+A', 'Замени не отправленное сообщение на тест']) {
+    assert.equal(isPCRequest(request), true, request);
+  }
+  for (const phrase of ['посмотрю', 'посмотри в интернете погоду', 'помоги написать сообщение', 'не отправь сообщение'])
+    assert.equal(isPCRequest(phrase), false, phrase);
+  for (const op of ['write', 'send', 'replace', 'send_draft', 'clear', 'edit', 'delete']) {
+    const command = messageCommandText(op, 'Команда', 'Встреча в 15', 'Встреча в 16');
+    assert.ok(isPCRequest(command) && command.includes('«Команда»'));
+    assert.equal(command.includes('Встреча в 15'), ['edit', 'delete'].includes(op));
+    assert.equal(command.includes('Встреча в 16'), ['write', 'send', 'replace', 'edit'].includes(op));
+  }
+  assert.throws(() => messageCommandText('write', '', '', 'текст\nEnter'));
+});
+
+test('PC10 · подготовка сообщения не отправляет текст, проверка показывает получателя', { skip: !existsSync(edge) }, async t => {
+  const page = await openEdgeStable(t, installWith({}), shotsDir);
+  await page.setViewport(1024, 640, 1);
+  await page.navigate('dashboard/dashboard.html');
+  await until(() => page.evaluate('!document.querySelector("#btn-send-chat").disabled'), 'ws ready');
+  await page.click('#composer-tools-toggle');
+  await page.click('#chat-messenger');
+  assert.equal(await page.evaluate('document.querySelector("#message-draft").open'), true);
+  assert.equal(await page.evaluate('document.querySelector("#message-operation").value'), 'write');
+  await page.evaluate("document.getElementById('message-chat').value='Команда';" +
+    "document.getElementById('message-operation').value='edit';document.getElementById('message-operation').onchange();" +
+    "document.getElementById('message-original').value='Встреча в 15';document.getElementById('message-text').value='Встреча в 16'");
+  await saveShot(page, 'pc10-message-compose');
+  await page.click('#message-prepare');
+  assert.equal(await page.evaluate('document.querySelector("#chat-input-text").value'),
+    'ПК, Измени отправленное сообщение в чате «Команда» «Встреча в 15» на «Встреча в 16»');
+  assert.equal(await page.evaluate('window.__pcTest.wsSent.some(m => m.type === "chat.send")'), false);
+  await page.click('#btn-send-chat');
+  await page.evaluate("{" +
+    "const canvas = document.createElement('canvas');canvas.width=800;canvas.height=280;" +
+    "const ctx=canvas.getContext('2d');ctx.fillStyle='#f2f6ff';ctx.fillRect(0,0,800,280);" +
+    "ctx.font='bold 26px sans-serif';ctx.fillStyle='#262637';ctx.fillText('Команда',36,42);" +
+    "ctx.fillStyle='#cbe4ff';ctx.fillRect(460,120,290,56);ctx.fillStyle='#214265';ctx.fillText('Встреча в 15',490,158);" +
+    "window.__pcTest.opts.pcPreviewJpeg=canvas.toDataURL('image/jpeg').split(',')[1];" +
+    "window.__pcTest.receive({type:'pc.review',id:window.__pcTest.wsSent.find(m=>m.type==='chat.send').id," +
+    "token:'b'.repeat(32),windows:['test.exe — Тестовый чат'],preview:true,point:[.7,.53]," +
+    "messageAction:'Сохранить правку',description:'Ваше сообщение «Встреча в 15». Новый текст «Встреча в 16».'});}");
+  await until(() => page.evaluate('!document.getElementById("pc-picture").hidden'), 'message preview');
+  assert.equal(await page.content('#pc-allow'), 'Сохранить правку');
+  assert.equal(await page.content('#pc-title'), 'Проверьте чат и текст');
+  assert.equal(await page.evaluate('document.getElementById("pc-modes").hidden'), true);
+  assert.equal(await page.evaluate("JSON.stringify(localStorage).includes('Встреча в 15')"), false);
+  await saveShot(page, 'pc10-message-review');
+  await page.click('#pc-deny');
+  assert.equal(await page.evaluate('document.querySelector("#pc-review").open'), false);
+});
+
+test('Вопросы об окне и составные команды отмечаются до записи истории', () => {
+  for (const request of ['В окне Блокнот найди слово Привет и выдели его', 'Что видишь в окне?',
+    'Астра, что видно в окне Блокнот?', 'Опиши окно', 'в окне Блокнот: пожалуйста, прочитай выделенное',
+    'ПК, задача: напечатай Привет', 'Наведи курсор на надпись Готово']) {
+    assert.ok(isPCRequest(request), request);
+  }
+  for (const text of ['В окне дома горит свет', 'Найди рецепт', 'Опиши картину']) {
+    assert.equal(isPCRequest(text), false, text);
+  }
+});
+
+test('Задача по окну сохраняет черновик и показывает обе точки перетаскивания', { skip: !existsSync(edge) }, async t => {
+  const page = await openEdgeStable(t, installWith({}), shotsDir);
+  await page.setViewport(1280, 800);
+  await page.navigate('dashboard/dashboard.html');
+  await until(() => page.evaluate('!document.querySelector("#btn-send-chat").disabled'), 'ws ready');
+  await page.evaluate('document.querySelector("#chat-input-text").value = "Перетащи карточку в архив"');
+  await page.click('#home-shortcuts [data-visual-pc]');
+  await page.click('#composer-tools-toggle');
+  await page.click('#composer-tools [data-visual-pc]');
+  assert.equal(await page.evaluate('document.querySelector("#chat-input-text").value'),
+    'ПК, задача: Перетащи карточку в архив');
+  assert.equal(await page.evaluate('window.__pcTest.wsSent.some(m => m.type === "chat.send")'), false);
+  await page.click('#btn-send-chat');
+  await page.evaluate(`{
+    const canvas = document.createElement('canvas');
+    canvas.width = 1440;
+    canvas.height = 810;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#f1f4f9';
+    ctx.fillRect(0, 0, 1440, 810);
+    ctx.fillStyle = '#dae7fc';
+    ctx.fillRect(880, 360, 400, 300);
+    ctx.fillStyle = '#334468';
+    ctx.font = 'bold 44px sans-serif';
+    ctx.fillText('Архив', 890, 335);
+    ctx.fillText('Заметки', 95, 105);
+    ctx.fillStyle = '#ffdf85';
+    ctx.fillRect(100, 150, 520, 180);
+    ctx.fillStyle = '#534120';
+    ctx.font = '36px sans-serif';
+    ctx.fillText('Планы на неделю', 126, 208);
+    window.__pcTest.opts.pcPreviewJpeg = canvas.toDataURL('image/jpeg').split(',')[1];
+    window.__drag = { type: 'pc.review', id: window.__pcTest.wsSent.find(m => m.type === 'chat.send').id,
+      token: 'a'.repeat(32), windows: ['notes.exe — Доска'], preview: true, step: 2, limit: 5,
+      point: [.25, .3], destination: [.75, .65], description: 'Перетащить (360, 243) → (1080, 526)' };
+    window.__pcTest.receive(window.__drag);
+  }`);
+  await until(() => page.evaluate('!document.getElementById("pc-destination").hidden'), 'drag ends');
+  assert.equal(await page.content('#pc-step'), 'Шаг 2 из 5');
+  for (const [w, h, scale] of [[1280, 800, 1], [819, 512, 1.25], [920, 720, 1.5]]) {
+    await page.setViewport(w, h, scale);
+    const coords = await page.evaluate(`(() => {
+      const box = document.querySelector('#pc-picture img').getBoundingClientRect();
+      return [...document.querySelectorAll('#pc-picture span')].map(el => {
+        const r = el.getBoundingClientRect();
+        return [(r.left + r.width / 2 - box.left) / box.width, (r.top + r.height / 2 - box.top) / box.height];
+      });
+    })()`);
+    assert.deepEqual(coords.map(p => p.map(v => Math.round(v * 100))), [[25, 30], [75, 65]]);
+    await saveShot(page, 'drag-' + w);
+    await page.click('#pc-zoom');
+    assert.equal(await page.evaluate(`(() => {
+      const img = document.querySelector('#pc-picture img');
+      const box = document.querySelector('#pc-picture').getBoundingClientRect();
+      const mark = document.querySelector('#pc-picture span').getBoundingClientRect();
+      return img.clientWidth === 1440 && mark.left >= box.left && mark.right <= box.right &&
+        mark.top >= box.top && mark.bottom <= box.bottom;
+    })()`), true);
+    await page.click('#pc-zoom');
+  }
+  await page.click('#pc-deny');
+  assert.equal(await page.evaluate('document.querySelector("#pc-picture img").hasAttribute("src")'), false);
+  assert.equal(await page.evaluate('document.querySelector("#pc-step").hidden'), true);
+  assert.equal(await page.evaluate('JSON.stringify(localStorage).includes("Перетащи карточку")'), false);
+  await page.evaluate(`window.__pcTest.receive({ ...window.__drag, token: 'b'.repeat(32), destination: [1.5, .6] })`);
+  await until(() => page.evaluate('document.querySelector("#pc-note").textContent.includes("вне снимка")'), 'bad end');
+  assert.equal(await page.evaluate('document.querySelector("#pc-allow").disabled'), true);
+});
+
+test('Автозадача и остановка распознаются до записи истории. Обычные вопросы остаются в чате', () => {
+  for (const line of ['стоп', 'Астра, остановись!', 'останови управление', 'ПК, задача: перенеси текст',
+    'Автозадача: сравни окна', 'В окне Блокнот перенеси дату в заметки']) {
+    assert.equal(isPCRequest(line), true, line);
+  }
+  for (const line of ['на компьютере пропал звук', 'В окне Блокнот: не найди слово Привет',
+    'В окне дома найди кота', 'введи меня в курс дела', 'Астра-парк, нажми Enter']) {
+    assert.equal(isPCRequest(line), false, line);
+  }
+});
+
+test('Свои мышь и клавиатура Астры включены для одной задачи. Системный ввод требует выбора',
+  { skip: !existsSync(edge) }, async t => {
+  const page = await openEdgeStable(t, installWith({}), shotsDir);
+  await page.setViewport(1280, 800);
+  await page.navigate('dashboard/dashboard.html');
+  await until(() => page.evaluate('!document.querySelector("#btn-send-chat").disabled'), 'ws ready');
+  await page.evaluate('document.querySelector("#chat-input-text").value = "В окне Блокнот напечатай Привет"');
+  await page.click('#btn-send-chat');
+  const id = await page.evaluate('window.__pcTest.wsSent.find(m => m.type === "chat.send").id');
+  const review = async (token, data) => {
+    const message = { id, token, type: 'pc.review', preview: false, inputChoice: true,
+      windows: ['notepad.exe — Черновик'], description: 'Напечатать «Привет»', ...data };
+    await page.evaluate('window.__pcTest.receive(' + JSON.stringify(message) + ')');
+    await until(() => page.evaluate('document.querySelector("#pc-review").open'), 'review');
+    await wait(360);
+  };
+  const checked = () => page.evaluate('document.querySelector("#pc-independent").checked');
+  const confirm = async () => {
+    await page.evaluate('document.querySelector("#pc-allow").focus()');
+    await sendKey(page, 'Enter', 'Enter', 13);
+  };
+  await review('31'.repeat(16), {});
+  assert.equal(await checked(), true);
+  assert.match(await page.evaluate('document.querySelector("#pc-rule").textContent'), /Фоновый ввод/);
+  await saveShot(page, 'pc12-independent');
+  await confirm();
+  await until(() => page.evaluate('window.__pcTest.pcResolveCalls.length === 1'), 'local choice');
+  assert.deepEqual(await page.evaluate('window.__pcTest.pcResolveCalls[0]'),
+    {token: '31'.repeat(16), index: 0, independent: true});
+  await review('32'.repeat(16), {requiresSystemInput: true, description: 'Нажать CTRL+F'});
+  assert.equal(await page.evaluate('document.querySelector("#pc-allow").disabled'), true);
+  await page.click('#pc-independent');
+  assert.equal(await checked(), false);
+  assert.match(await page.evaluate('document.querySelector("#pc-input-hint").textContent'), /системным курсором/);
+  await confirm();
+  await until(() => page.evaluate('window.__pcTest.pcResolveCalls.length === 2'), 'foreground choice');
+  assert.equal(await page.evaluate('window.__pcTest.pcResolveCalls[1].independent'), false);
+  await review('33'.repeat(16), {cloud: 'Сервис получит кадры выбранных окон.',
+    automation: {additional: ['msedge.exe — Расписание'], steps: 50, seconds: 600, maxWindows: 8}});
+  assert.equal(await checked(), true);
+  await page.click('#pc-window-list input');
+  await page.setViewport(819, 512, 1.25);
+  await page.evaluate('document.querySelector(".pc-body").scrollTop = 10000');
+  await until(() => page.evaluate('!document.querySelector("#pc-allow").disabled'), 'scroll guard');
+  await saveShot(page, 'pc12-auto-compact');
+  const layout = await checkLayout(page, 'pc12-compact', ['#pc-review button', '#pc-window']);
+  assert.deepEqual(layout.clipped, []);
+  await confirm();
+  await until(() => page.evaluate('window.__pcTest.taskGrants.length === 1'), 'auto choice');
+  assert.deepEqual(await page.evaluate('window.__pcTest.taskGrants[0]'),
+    {token: '33'.repeat(16), indices: [0, 1], independent: true});
+  await review('34'.repeat(16), {inputChoice: false, independent: true});
+  assert.equal(await page.evaluate('document.querySelector("#pc-input-choice").hidden'), true);
+  assert.match(await page.evaluate('document.querySelector("#pc-rule").textContent'), /Фоновый ввод/);
+  await page.click('#pc-deny');
+  assert.equal(await page.evaluate('JSON.stringify(localStorage).includes("independent")'), false);
+});
+
+test('Один запуск для выбранных окон. Переключение режима, очистка разрешения, Esc вне диалога',
+  { skip: !existsSync(edge) }, async t => {
+  const page = await openEdgeStable(t, installWith({}), shotsDir);
+  await page.setViewport(1280, 800);
+  await page.navigate('dashboard/dashboard.html');
+  await until(() => page.evaluate('!document.querySelector("#btn-send-chat").disabled'), 'ws ready');
+  await page.evaluate('document.querySelector("#chat-input-text").value = "ПК, задача: Перенеси дату из расписания в Блокнот"');
+  await page.click('#btn-send-chat');
+  const id = await page.evaluate('window.__pcTest.wsSent.find(m => m.type === "chat.send").id');
+  const token = '74'.repeat(16);
+  const message = { id, token, type: 'pc.review', preview: false, windows: ['msedge.exe — Расписание'],
+    automation: { additional: ['notepad.exe — Черновик', 'notes.exe — План на неделю',
+      'example.exe — <img src=x onerror="window.__xss=true">'], steps: 50, seconds: 600, maxWindows: 2 },
+    cloud: 'Сервис Gemini получит запрос, снимки выбранного окна и выполненные шаги только для этой задачи.',
+    description: 'Перенеси дату из расписания в Блокнот' };
+  await page.evaluate('window.__pcTest.receive(' + JSON.stringify(message) + ')');
+  await until(() => page.evaluate('document.querySelector("#pc-review").open'), 'task review');
+  assert.equal(await page.evaluate('document.querySelector("#pc-auto").checked'), true);
+  assert.equal(await page.evaluate('document.querySelector("#pc-window-list img")'), null);
+  assert.equal(await page.evaluate('document.querySelectorAll("#pc-window-list input:checked").length'), 0);
+  await page.click('#pc-window-list input[value="1"]');
+  assert.equal(await page.evaluate('document.querySelectorAll("#pc-window-list input:disabled").length'), 2);
+  await page.click('#pc-guided');
+  assert.equal(await page.evaluate('document.querySelector("#pc-others").hidden'), true);
+  await page.click('#pc-auto');
+  assert.equal(await page.evaluate('document.querySelectorAll("#pc-window-list input:checked").length'), 0);
+  await page.click('#pc-window-list input[value="1"]');
+  await wait(350);
+  await saveShot(page, 'pc09-auto-windows');
+  assert.equal(await page.evaluate('document.querySelector("#pc-allow").disabled'), false);
+  await page.click('#pc-allow');
+  assert.deepEqual(await page.evaluate('window.__pcTest.taskGrants'), []);
+  await page.setViewport(819, 512, 1.25);
+  await page.evaluate('document.querySelector(".pc-body").scrollTop = 10000');
+  await until(() => page.evaluate('!document.querySelector("#pc-allow").disabled'), 'checked notice');
+  await saveShot(page, 'pc09-auto-compact');
+  const layout = await checkLayout(page, 'pc09-auto-compact', ['#pc-review button', '#pc-window']);
+  assert.deepEqual(layout.clipped, []);
+  await page.evaluate('document.getElementById("pc-allow").focus()');
+  await sendKey(page, 'Enter', 'Enter', 13);
+  await until(() => page.evaluate('window.__pcTest.taskGrants.length === 1'), 'trusted Enter');
+  assert.deepEqual(await page.evaluate('window.__pcTest.taskGrants'), [{ token, indices: [0, 1] }]);
+  assert.deepEqual(await page.evaluate('window.__pcTest.pcResolveCalls'), []);
+  assert.equal(await page.evaluate('document.querySelector("#pc-window-list").childElementCount'), 0);
+  assert.equal(await page.evaluate('JSON.stringify(localStorage).includes("Черновик")'), false);
+  await sendKey(page, 'Escape', 'Escape', 27);
+  await until(() => page.evaluate('window.__pcTest.pcStopCalls > 0'), 'Esc stops auto task');
+  assert.equal(await page.evaluate('window.__pcTest.wsSent.some(m => m.type === "turn.cancel")'), true);
+});
+
+test('Первое окно выбирается явно. Смена окна сбрасывает отметки, а пошаговый режим выдаёт доступ к одному окну',
+  { skip: !existsSync(edge) }, async t => {
+  const page = await openEdgeStable(t, installWith({}), shotsDir);
+  await page.setViewport(1280, 800);
+  await page.navigate('dashboard/dashboard.html');
+  await until(() => page.evaluate('!document.querySelector("#btn-send-chat").disabled'), 'ws ready');
+  await page.click('#home-shortcuts [data-visual-pc]');
+  assert.equal(await page.evaluate('document.querySelector("#chat-input-text").value'), 'ПК, задача: ');
+  const description = 'Перенеси заголовок статьи из браузера в Блокнот и проверь результат';
+  await page.evaluate('document.querySelector("#chat-input-text").value += ' + JSON.stringify(description));
+  await page.click('#btn-send-chat');
+  const id = await page.evaluate('window.__pcTest.wsSent.find(m => m.type === "chat.send").id');
+  const token = '82'.repeat(16);
+  const message = { id, token, type: 'pc.review', preview: false, description,
+    windows: ['notepad.exe — Черновик', 'msedge.exe — Путеводитель по Карелии', 'explorer.exe — Документы'],
+    automation: { additional: [], steps: 50, guidedSteps: 5, seconds: 600, maxWindows: 8 },
+    cloud: 'Сервис DeepSeek (deepseek-flash) получит запрос, снимки выбранного окна и выполненные шаги только для этой задачи.' };
+  await page.evaluate('window.__pcTest.receive(' + JSON.stringify(message) + ')');
+  await until(() => page.evaluate('document.querySelector("#pc-review").open'), 'task review');
+  assert.equal(await page.evaluate('document.querySelector("#pc-allow").disabled'), true);
+  assert.equal(await page.evaluate('document.querySelector("#pc-others").hidden'), true);
+  const select = index => page.evaluate('document.querySelector("#pc-window").value = "' + index +
+    '"; document.querySelector("#pc-window").dispatchEvent(new Event("change")); true');
+  await select(0);
+  await page.click('#pc-window-list input[value="2"]');
+  await select(1);
+  assert.equal(await page.evaluate('document.querySelectorAll("#pc-window-list input:checked").length'), 0);
+  await page.click('#pc-window-list input[value="0"]');
+  await wait(340);
+  await saveShot(page, 'astra-pc09-start');
+  await page.click('#pc-guided');
+  assert.equal(await page.evaluate('document.querySelector("#pc-others").hidden'), true);
+  assert.equal(await page.evaluate('document.querySelector("#pc-window-list").childElementCount'), 0);
+  await page.evaluate('document.getElementById("pc-allow").focus()');
+  await sendKey(page, 'Enter', 'Enter', 13);
+  await until(() => page.evaluate('window.__pcTest.pcResolveCalls.length === 1'), 'guided allow');
+  assert.deepEqual(await page.evaluate('window.__pcTest.pcResolveCalls[0]'), { token, index: 1 });
+  assert.deepEqual(await page.evaluate('window.__pcTest.taskGrants'), []);
 });
 
 test('WebView2 (pywebview): живая проверка PC UI, масштабирования Windows 125% и горячей клавиши Esc', {

@@ -202,7 +202,8 @@ def test_s13_constructor_default_provider_none_and_user_config_isolation(tmp_pat
     assert _APP_CONFIG_MOD.USER_CONFIG_FILE.parent == tmp_path
     assert voice_access.USER_CONFIG_FILE.parent == tmp_path
     assert svc_default_root.profile == DEFAULT
-    assert svc_default_root.avatar == ("3d" if (_APP_CONFIG_MOD.MODELS_DIR / "White_Haired_Girl.vrm").is_file() else "2.5d")
+    assert svc_default_root.avatar == "2.5d"
+    assert svc_default_root.avatar_model == "kujira"
     assert svc_default_root.commands == {normalize(EXAMPLE["phrase"]): EXAMPLE}
 
 
@@ -716,7 +717,8 @@ def test_tools_and_pipeline_file_search_keeps_paths_off_tts(tmp_path):
 
 def test_offline_blocks_all_external_requests_without_network(tmp_path, monkeypatch):
     # Confirm the audit hook itself catches any non-loopback attempt
-    with pytest.raises(AssertionError, match="Outbound DNS lookup forbidden"):
+    # (another test module may register its own loopback-only hook earlier in the same process).
+    with pytest.raises(AssertionError, match=r"Outbound DNS lookup forbidden|Blocked non-loopback DNS lookup"):
         socket.getaddrinfo("example.com", 443)
 
     svc = AssistantServices(root=tmp_path)

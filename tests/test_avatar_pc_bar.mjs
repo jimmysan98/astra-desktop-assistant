@@ -49,8 +49,12 @@ test('Avatar PC bar · target, level, one-click stop, collapse and visibility', 
   await shot('astra-pc-voice');
   await evaluate("state.active = true; avatarController.receive({type:'avatar.overlay',controls:{active:true}})");
   await shot('astra-pc-working');
+  await evaluate("avatarController.receive({type:'avatar.overlay',controls:{active:true,completed:12}})");
+  assert.match(await evaluate('document.querySelector("#avatar-pc-open span").textContent'), /12 · Esc/);
+  await shot('astra-pc-auto');
   await press('#avatar-pc-mic');
   await until(() => evaluate('document.querySelector("#avatar-pc").dataset.mode === "idle"'), 'stopped');
+  assert.doesNotMatch(await evaluate('document.querySelector("#avatar-pc-open span").textContent'), /Esc/);
   assert.deepEqual(await evaluate('log'), ['composer','mic:true','stop','mic:false']);
   await press('#avatar-pc-hide');
   assert.ok(await evaluate('document.querySelector("#avatar-pc").classList.contains("compact")'));

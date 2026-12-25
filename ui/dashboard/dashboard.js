@@ -5,7 +5,7 @@ import { initWorkshop } from './home_workshop.mjs';
 import { initSettingsPages, renderProfile } from './home_settings.mjs';
 import { createDeskArt, decorateHome, icon, initHomeWidgets } from './home_ui.mjs';
 import { initAttachments } from './chat_files.mjs';
-import { initPC, isPCRequest } from './pc_control.mjs';
+import { initPC, initMessenger, isPCRequest, isWindowLook } from './pc_control.mjs';
 let pc;
 let attachments;
 let library;
@@ -127,12 +127,45 @@ function init() {
     prepareChat((active ? '' : webPrompt) + searchDraft());
   });
   get('composer-tools-toggle').addEventListener('click', () => setComposerTools(get('composer-tools').hidden));
+  get('pc-open-bar').onclick = async () => {
+    setComposerTools(false);
+    if (!await api?.open_avatar_pc?.()) toast('Панель Астры пока недоступна.');
+  };
+  get('pc-live-mode').onchange = async event => {
+    if (!await api?.set_pc_mode?.(event.target.value)) toast('Не удалось изменить режим управления.');
+    await refreshPCMode();
+    updateComposer();
+  };
+  get('pc-forget-model').onclick = async () => {
+    if (await api?.forget_pc_model?.()) toast('Для следующей задачи Астра снова попросит разрешение.');
+    await refreshPCMode();
+  };
   get('chat-pc-help').addEventListener('click', () => prepareChat('Покажи команды ПК'));
+  initMessenger({
+    getAnswer: () => chatArchive.active?.messages.findLast(m =>
+      m.sender === 'astra' && !m.localPreview && m.text?.trim())?.text || '',
+    prepare: prepareChat,
+    canOpen: () => {
+      if (attachments.files.length || activeTurnId) {
+        toast(attachments.files.length ? 'Уберите вложения перед управлением ПК.' : 'Сначала завершите текущую задачу.');
+        return false;
+      }
+      setComposerTools(false);
+      return true;
+    },
+  });
   get('chat-control-pc').addEventListener('click', () => {
     if (attachments.files.length) return toast('Уберите вложения перед управлением ПК.');
     const query = get('chat-input-text').value;
     prepareChat(isPCRequest(query) ? query : 'ПК, ' + query);
   });
+  document.querySelectorAll('[data-visual-pc]').forEach(button => button.addEventListener('click', () => {
+    if (attachments.files.length) return toast('Уберите вложения перед управлением ПК.');
+    const draft = get('chat-input-text').value.trimStart()
+      .replace(/^(?:пк|управление пк|на компьютере|на пк)(?:[,: ]+|$)/iu, '')
+      .replace(/^(?:задача|автозадача)(?:[,: ]+|$)/iu, '');
+    prepareChat('ПК, задача: ' + draft);
+  }));
   get('chat-input-text').addEventListener('input', updateComposer);
   get('chat-history-box').addEventListener('scroll', (event) => {
     const log = event.currentTarget;
@@ -202,6 +235,7 @@ function init() {
   onPywebviewReady((bridge) => {
     if (!bridge) return;
     api = bridge;
+    refreshPCMode();
     restoreConversation();
     workbench.connect(api);
     commands.connect(api);
@@ -451,6 +485,9 @@ function renderConnection() {
 }
 
 function handleConnection(connection) {
+  if (api && 'command_bar_connected' in api) {
+    Promise.resolve(api.command_bar_connected(connection === 'ready')).catch(() => {});
+  }
   if (connection !== 'ready') {
     pc?.stop();
     deferredTelemetry = null;
@@ -492,15 +529,48 @@ function renderTelemetry(message) {
   get('telemetry-updated-time').textContent = `Обновлено в ${CLOCK.format(new Date())}`;
 }
 
+async function refreshPCMode() {
+  if (!api || !('pc_preferences' in api)) return;
+  try {
+    const prefs = await api.pc_preferences();
+    if (!prefs || !['direct', 'background', 'review'].includes(prefs.mode)) return;
+    get('pc-live-settings').hidden = false;
+    get('pc-live-mode').value = prefs.mode;
+    get('pc-forget-model').hidden = !prefs.cloud;
+    get('pc-forget-model').title = prefs.model || '';
+  } catch { /* A non-interactive backend only supports reviewed PC input. */ }
+}
+
 function setComposerTools(open) {
   get('composer-tools').hidden = !open;
   get('composer-tools-toggle').setAttribute('aria-expanded', String(open));
-  if (open) get('attach-files').focus();
+  if (open) {
+    refreshPCMode();
+    get('attach-files').focus();
+    attachments?.refreshScreen();
+  }
 }
 
 function updateComposer() {
   const text = get('chat-input-text').value;
-  get('pc-hint').hidden = !isPCRequest(text) || Boolean(attachments?.files.length);
+  const hint = get('pc-hint');
+  hint.hidden = !isPCRequest(text) || Boolean(attachments?.files.length);
+  if (!hint.hidden) {
+    const direct = !get('pc-live-settings').hidden && get('pc-live-mode').value !== 'review';
+    hint.textContent = !get('screen-active').hidden && /^(?:посмотри|взгляни)(?: сюда| на это)?[.!? ]*$/iu.test(text.trim())
+      ? 'Астра посмотрит на выбранный экран. Для одного окна скажите «Опиши окно».'
+      : isWindowLook(text)
+      ? (direct ? 'Астра прочитает выделение или видимый текст активного окна.' :
+         'Выберите окно для чтения. Астра проверит видимый текст и доступное выделение.')
+      : /^пк,\s*(?:напиши|отправь|удали|измени|очисти) /iu.test(text)
+      ? 'Откройте чат в мессенджере. Перед действием проверьте получателя и текст на снимке.'
+      : direct ? (get('pc-live-mode').value === 'background'
+        ? 'В фоне · Назовите приложение и оставьте его видимым. Esc — остановить.'
+        : 'Астра найдёт активное или названное приложение и начнёт работу сразу. Esc — остановить.')
+      : /^(?:пк[,: ]+задача|автозадача)(?:[,: ]|$)/iu.test(text.trimStart())
+      ? 'Например, «Перенеси заголовок из браузера в Блокнот». Выберите окна один раз или проверяйте каждый шаг. Esc — остановить.'
+      : 'Мышь и клавиатура · «ЛКМ 120 80», «Нажми Ctrl+F» или «Серия: ЛКМ 120 80; нажми Ctrl+A». Esc — остановить.';
+  }
   get('chat-form').dataset.empty = String(!text.trim() && !attachments?.files.length);
   get('chat-web-search').setAttribute('aria-pressed', String(text.startsWith(webPrompt)));
 }
@@ -728,6 +798,9 @@ function receiveMic(message) {
     stt.error = message.error || '';
     mic.speech = false;
     mic.message = typeof message.message === 'string' ? message.message : '';
+    if (message.wake_name && mic.message === 'Жду обращения по имени') {
+      mic.message = 'Для команды скажите «' + message.wake_name + ', …»';
+    }
     if (!stt.running) Object.assign(mic, { level: 0, speech: false });
     renderStt();
     return;
@@ -927,6 +1000,7 @@ function handleMessage(message) {
     showChatMessage(turn.thread, turn.reply);
   }
   if (type === 'chat.done') {
+    if (!get('screen-active').hidden) attachments?.refreshScreen();
     if (turn.question?.localPreview && id === activeTurnId) feedback('chat-feedback');
     if (!message.cancelled && turn.question && turn.reply && ['user', 'game'].includes(message.memory_scope)) {
       turn.question.pair = turn.reply.pair = id;
@@ -939,7 +1013,8 @@ function handleMessage(message) {
       // Keep the token outside localStorage and never parse links or actions out of reply text.
       searchOffer = { message: turn.reply, token: offer.token, query: offer.query };
     }
-    finishTurn(id, message.cancelled ? 'Ответ остановлен' : '');
+    finishTurn(id, message.cancelled ? 'Ответ остановлен' :
+      message.launch_sent === true && text ? 'Windows приняла команду запуска' : '');
     renderConnection();
   }
 }
@@ -1243,6 +1318,19 @@ function initPersonalWidgets() {
 }
 
 document.addEventListener('DOMContentLoaded', init, { once: true });
+// Register the private turn before the native runtime queues it. This leaves
+// the chat draft and its attachments intact, even if Stop races with Start.
+window.astraPCStart = (id, label) => {
+  if (stream.state !== 'ready' || threadSwitch || switchFailed || !pc || pc.active
+      || typeof id !== 'string' || !/^[0-9a-f]{32}$/u.test(id) || turns.has(id) || finishedTurns.has(id)
+      || typeof label !== 'string' || !label.trim() || new TextEncoder().encode(label).length > 8192) return false;
+  startTurn(id, label, false, true);
+  return true;
+};
+window.addEventListener('astra-open-ai', () => {
+  document.querySelector('[data-settings-target="pf-ai"]')?.click();
+});
+window.addEventListener('focus', () => { refreshPCMode().then(updateComposer); });
 window.addEventListener('astra-open-chat', () => {
   document.querySelector('[data-tab="home"]')?.click();
   requestAnimationFrame(() => document.getElementById('chat-input-text')?.focus());

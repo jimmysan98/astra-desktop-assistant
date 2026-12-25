@@ -26,6 +26,36 @@ function fixture() {
   }};
 }
 
+test('Выбор монитора, предупреждение и остановка режима вне меню', {skip: !existsSync(edge)}, async t => {
+  const {evaluate, navigate, click, content, setViewport, shot} = await openEdge(t, fixture, process.env.ASTRA_UI_SHOTS);
+  await setViewport(819, 512);
+  await navigate('dashboard/dashboard.html');
+  await until(() => evaluate('!document.querySelector("#btn-send-chat").disabled'), 'ready');
+  await evaluate(`{
+    const state = {displays:[{id:'a',label:'Экран 1 · основной · 1920 × 1080',primary:true},{id:'b',label:'Экран 2 · 2560 × 1440'}],
+      selected:'', enabled:false, offline:false, remaining:0};
+    Object.assign(pywebview.api, {
+      screen_status: async () => state,
+      select_screen: async selected => Object.assign(state, {selected, enabled:false, remaining:0}),
+      set_screen_cloud: async enabled => state.enabled = enabled,
+      set_screen_mode: async on => Object.assign(state, {remaining:on ? 600 : 0})
+    });
+    dispatchEvent(new CustomEvent('astra-profile',{detail:{provider:'deepseek',model:'deepseek-flash'}}));
+  }`);
+  await click('#composer-tools-toggle');
+  assert.equal(await evaluate('document.querySelector("#screen-display").value'), 'a');
+  await evaluate(`{ const el=document.querySelector('#screen-display'); el.value='b'; el.dispatchEvent(new Event('change')); }`);
+  await click('#screen-cloud');
+  assert.match(await content('#screen-notice'), /голосом.*deepseek-flash.*снимок всего монитора/);
+  await shot('screen-mode-options');
+  await click('#screen-start');
+  await until(() => evaluate('document.querySelector("#composer-tools").hidden && !document.querySelector("#screen-active").hidden'), 'started');
+  assert.match(await content('#screen-summary'), /Экран 2.*облако/);
+  await shot('screen-mode-on');
+  await click('#screen-stop');
+  await until(() => evaluate('document.querySelector("#screen-active").hidden'), 'stopped');
+});
+
 test('Drop, preview, paste, screenshot and send to the selected chat', {skip: !existsSync(edge)}, async t => {
   const {evaluate, navigate, click, content, setViewport, shot} = await openEdge(t, fixture, process.env.ASTRA_UI_SHOTS);
   await setViewport(940, 620);

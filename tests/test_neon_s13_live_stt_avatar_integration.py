@@ -321,11 +321,15 @@ def test_desktop_api_avatar_discovery_gestures_and_offline_viewer_safety(tmp_pat
         api._runtime = rt
         rt.start()
         try:
-            # The personal model is optional in a fresh checkout.
+            # Fresh profiles default to Kujira 2.5D; the optional personal VRM remains selectable.
             state = api.get_avatar()
             has_white = (_APP_CONFIG_MOD.MODELS_DIR / "White_Haired_Girl.vrm").is_file()
-            assert state["model"] == ("white-haired-girl" if has_white else "kujira")
-            assert state["custom"] == has_white
+            assert state["model"] == "kujira"
+            assert state["custom"] is False
+            if has_white:
+                chosen = api.set_avatar("3d", "white-haired-girl")
+                assert chosen["model"] == "white-haired-girl" and chosen["custom"] is True
+                api.set_avatar("2.5d", "kujira")
 
             # When MODELS_DIR lacks White_Haired_Girl.vrm -> custom=False
             monkeypatch.setattr(_APP_CONFIG_MOD, "MODELS_DIR", tmp_path)

@@ -365,6 +365,7 @@ class CloudSession:
         key: str,
         clean_messages: list[dict],
         pc_mode: bool = False,
+        chat_images: bool = False,
     ) -> None:
         raw_stream: Any = None
         loop = asyncio.get_running_loop()
@@ -377,7 +378,9 @@ class CloudSession:
                 return
             if _is_offline():
                 raise CloudSessionError("offline")
-            options = {"pc_mode": True} if pc_mode and provider == "deepseek" else {}
+            options = {"pc_mode": True} if pc_mode else {}
+            if chat_images:
+                options["chat_images"] = True
             candidate = self._stream_fn(provider, model, key, clean_messages, **options)
             if inspect.isawaitable(candidate):
                 candidate = await candidate
@@ -448,6 +451,7 @@ class CloudSession:
         key: str,
         messages: list[dict],
         pc_mode: bool = False,
+        chat_images: bool = False,
     ) -> AsyncIterator[str]:
         """Stream non-empty answer deltas for one turn, cancelling any prior turn first."""
         if self._closed:
@@ -524,7 +528,7 @@ class CloudSession:
                 self._active = turn
                 self._pending.pop(my_gen, None)
                 turn.pump_task = asyncio.create_task(
-                    self._pump(turn, provider, valid_model, valid_key, clean_messages, pc_mode),
+                    self._pump(turn, provider, valid_model, valid_key, clean_messages, pc_mode, chat_images),
                     name=f"cloud_session_pump:{my_gen}",
                 )
 

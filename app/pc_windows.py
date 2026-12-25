@@ -1,11 +1,12 @@
 """Windows backend for one PC request. No window handles are accepted from a model."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import ctypes as ct
 from ctypes import wintypes as wt
 from functools import wraps
 import os
+import struct
 import time
 
 from .pc_commands import ControlError
@@ -16,6 +17,8 @@ _EXCLUDED = {
     "cmd.exe", "powershell.exe", "powershell_ise.exe", "pwsh.exe", "windowsterminal.exe",
     "conhost.exe", "regedit.exe", "taskmgr.exe", "consent.exe", "credentialuibroker.exe",
     "logonui.exe", "mmc.exe", "mstsc.exe", "conemu64.exe", "wsl.exe", "wt.exe",
+    "keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "credentialui.exe",
+    "securityhealthsystray.exe", "sechealthui.exe", "useraccountcontrolsettings.exe",
 }
 
 
@@ -25,7 +28,7 @@ def _window_call(fn):
     def guarded(self, *args, **kwargs):
         try:
             return fn(self, *args, **kwargs)
-        except InterruptedError:
+        except (InterruptedError, ControlError):
             raise
         except (self.gui.error, OSError):
             raise ControlError(_CHANGED) from None
@@ -48,7 +51,40 @@ def _physical_pixels(user):
         user.SetThreadDpiAwarenessContext(previous)
 
 
+def _render_window(hwnd, width, height):
+    """Ask only the granted HWND to render, including covered DirectComposition content."""
+    import win32gui as gui
+    from PIL import Image
+
+    if not (0 < width and 0 < height and width * height <= 25_000_000):
+        raise ControlError("Размер окна недоступен для фонового снимка.")
+    render = ct.windll.user32.PrintWindow
+    render.argtypes = [wt.HWND, wt.HDC, wt.UINT]
+    gdi = ct.windll.gdi32
+    create = gdi.CreateDIBSection
+    create.argtypes = [wt.HDC, ct.c_void_p, wt.UINT, ct.POINTER(ct.c_void_p), wt.HANDLE, wt.DWORD]
+    create.restype = wt.HBITMAP
+    bits = ct.c_void_p()
+    header = struct.pack("<IiiHH24x", 40, width, -height, 1, 32)
+    with ExitStack() as cleanup:
+        dc = gui.CreateCompatibleDC(0)
+        cleanup.callback(gui.DeleteDC, dc)
+        bitmap = create(dc, header, 0, ct.byref(bits), None, 0)
+        if not bitmap or not bits.value:
+            raise ControlError(_CHANGED)
+        cleanup.callback(gui.DeleteObject, bitmap)
+        previous = gui.SelectObject(dc, bitmap)
+        cleanup.callback(gui.SelectObject, dc, previous)
+        ct.memset(bits, 0, width * height * 4)
+        if not render(hwnd, dc, 2) or not gdi.GdiFlush():  # PW_RENDERFULLCONTENT
+            raise ControlError("Приложение не предоставило снимок окна в фоне.")
+        data = (ct.c_ubyte * (width * height * 4)).from_address(bits.value)
+        return Image.frombytes("RGB", (width, height), data, "raw", "BGRX")
+
+
 class WindowsDesktop:
+    independent = None
+
     def __init__(self):
         if os.name != "nt":
             raise ControlError("Управление ПК доступно на Windows.")
@@ -56,16 +92,48 @@ class WindowsDesktop:
         import win32process
         self.gui, self.process = win32gui, win32process
         self.input = WinInput()
+        # SendInput queues events. A successful return is not a paint notification.
+        self.repaint_timeout = .15
         self.user = user = self.input.user
         user.SetThreadDpiAwarenessContext.argtypes = [ct.c_void_p]
         user.SetThreadDpiAwarenessContext.restype = ct.c_void_p
         user.GetGUIThreadInfo.argtypes = [wt.DWORD, ct.POINTER(_ThreadInfo)]
+        user.GetLastActivePopup.argtypes = [wt.HWND]
+        user.GetLastActivePopup.restype = wt.HWND
         user.ShowWindowAsync.argtypes = [wt.HWND, ct.c_int]
+        user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        user.PostMessageW.restype = wt.BOOL
+        self._dwm = ct.WinDLL("dwmapi").DwmGetWindowAttribute
+        self._dwm.argtypes = [wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD]
+        self._dwm.restype = ct.c_long
         self.targets = {}
+        self._hosted = {}
         self._observed_field = None
 
+    def _cloaked(self, hwnd):
+        # IsWindowVisible also returns true for apps on another virtual desktop.
+        dwm = getattr(self, "_dwm", None)
+        if dwm is None:
+            return False
+        value = wt.DWORD()
+        return dwm(hwnd, 14, ct.byref(value), ct.sizeof(value)) != 0 or bool(value.value)
+
     def watch(self, cancel):
+        if self.independent:
+            return self.input.watch(cancel, independent=tuple(self.targets))
         return self.input.watch(cancel)
+
+    def use_independent_input(self, ids):
+        """Choose the input route once, using only this review's window grant."""
+        from .pc_independent import IndependentInput
+        if self.independent or not ids or any(hwnd not in self.targets for hwnd in ids):
+            raise ControlError(_CHANGED)
+        self._restrict(ids)
+        self.independent = IndependentInput(self)
+
+    def _restrict(self, ids):
+        self.targets = {hwnd: self.targets[hwnd] for hwnd in ids}
+        self._hosted = {k: v for k, v in getattr(self, "_hosted", {}).items() if k in ids}
 
     @_window_call
     def windows(self, *, only=None):
@@ -73,14 +141,24 @@ class WindowsDesktop:
         import win32con
         gui = self.gui
         targets = {}
+        hosted = {}
         owners = {}
         rows = []
 
         def collect(hwnd, _):
             try:
-                if (not gui.IsWindowVisible(hwnd) or not gui.IsWindowEnabled(hwnd)
-                        or gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOOLWINDOW):
+                if not gui.IsWindowVisible(hwnd) or not gui.IsWindowEnabled(hwnd) or self._cloaked(hwnd):
                     return
+                exstyle = gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                transparent = getattr(win32con, "WS_EX_TRANSPARENT", 0x00000020)
+                no_activate = getattr(win32con, "WS_EX_NOACTIVATE", 0x08000000)
+                if (exstyle & win32con.WS_EX_TOOLWINDOW
+                        or ((exstyle & transparent) and (exstyle & no_activate))):
+                    return
+                if not gui.IsIconic(hwnd):
+                    wl, wt_, wr, wb = gui.GetWindowRect(hwnd)
+                    if wr <= wl or wb <= wt_:
+                        return
                 tid, pid = self.process.GetWindowThreadProcessId(hwnd)
                 if pid == os.getpid() or not pid:
                     return
@@ -94,6 +172,16 @@ class WindowsDesktop:
                     process = psutil.Process(pid)
                     owners[pid] = process.name(), process.create_time()
                 exe, born = owners[pid]
+                if exe.casefold() == "applicationframehost.exe":
+                    # UWP apps such as Calculator have a frame owned by Windows.
+                    # Keep both identities, but present the app that owns the contents.
+                    child = gui.FindWindowEx(hwnd, 0, "Windows.UI.Core.CoreWindow", None)
+                    if not child or not gui.IsWindowVisible(child):
+                        return
+                    child_tid, child_pid = self.process.GetWindowThreadProcessId(child)
+                    child_process = psutil.Process(child_pid)
+                    exe = child_process.name()
+                    hosted[hwnd] = (child, child_tid, child_pid, child_process.create_time())
                 if exe.casefold() in _EXCLUDED:
                     return
                 targets[hwnd] = (tid, pid, born, title)
@@ -106,36 +194,203 @@ class WindowsDesktop:
         elif only:
             collect(only, None)
         self.targets = targets
+        self._hosted = hosted
         return rows
 
     def foreground(self):
         return self.gui.GetForegroundWindow()
 
     @_window_call
+    def prepare_live(self, previous, cancel):
+        """Pin focus *before* enumerating. Only Astra itself may obscure the user's app."""
+        _check(cancel)
+        current = self.foreground()
+        self._live_origin = current
+        if not current or self.process.GetWindowThreadProcessId(current)[1] != os.getpid():
+            return current
+        # A form can submit on Enter keydown or Send button mousedown. Wait briefly
+        # for release so normal submission succeeds and genuinely held keys still block.
+        deadline = time.monotonic() + .6
+        while ((self.input.api.GetAsyncKeyState(13) < 0 or self.input.api.GetAsyncKeyState(1) < 0)
+               and time.monotonic() < deadline):
+            if cancel.wait(.01):
+                raise InterruptedError
+        if self.input.api.GetAsyncKeyState(13) < 0:
+            raise ControlError("Отпустите Enter и повторите команду.")
+        if self.input.api.GetAsyncKeyState(1) < 0:
+            raise ControlError("Отпустите кнопку мыши и повторите команду.")
+        if previous:
+            hwnd, tid, pid = previous
+            if (self.gui.IsWindow(hwnd) and not self.gui.IsIconic(hwnd)
+                    and tuple(self.process.GetWindowThreadProcessId(hwnd)) == (tid, pid)):
+                return hwnd
+        return None
+
+    def begin_task(self, ids, cancel):
+        """Discard ungranted targets before the first frame or activation."""
+        _check(cancel)
+        if not ids or len(set(ids)) != len(ids) or any(hwnd not in self.targets for hwnd in ids):
+            raise ControlError(_CHANGED)
+        self._restrict(ids)
+        self._automatic = True
+        self.focus(ids[0], cancel)
+
+    @_window_call
+    def switch(self, source, hwnd, cancel):
+        if not getattr(self, "_automatic", False) or source == hwnd:
+            raise ControlError(_CHANGED)
+        self.check(source, cancel)
+        self._check_popup(source)
+        if getattr(self, "_observed_field", None) != (source, self.field(source)):
+            raise ControlError(_CHANGED)
+        self.focus(hwnd, cancel, source=source)
+        self._observed_field = None
+        self._pending_edit = None
+
+    def _wait_for_field(self, hwnd, cancel):
+        # The input queue may not have assigned a focused child yet just
+        # after activation. Never substitute the top-level HWND for a null focus.
+        start = time.monotonic()
+        deadline = start + .35
+        candidate = None
+        while True:
+            self.check(hwnd, cancel)
+            try:
+                field = self.field(hwnd)
+                # A native editor can briefly focus its frame on activation,
+                # then its child on the next message-pump tick. Do not type
+                # during this transition. Some apps only have a root HWND.
+                if field == candidate and (field != hwnd or time.monotonic() - start >= .075):
+                    return
+                candidate = field
+            except ControlError:
+                candidate = None
+            if time.monotonic() >= deadline:
+                raise ControlError("Не удалось определить активное поле окна. Управление у вас.")
+            if cancel.wait(.015):
+                raise InterruptedError
+
+    @_window_call
+    def pointer(self):
+        """Bind the point to its top-level window before the review steals focus."""
+        with _physical_pixels(self.user):
+            point = self.input.api.GetCursorPos()
+            hit = self.gui.WindowFromPoint(point)
+            if not hit:
+                raise ControlError("Под курсором нет доступного окна.")
+            return self.gui.GetAncestor(hit, 2), point
+
+    @_window_call
     def check(self, hwnd, cancel, *, active=True):
         _check(cancel)
         identity = self.targets.get(hwnd)
-        if (not identity or (active and self.foreground() != hwnd)
+        if self.independent and self.foreground() in self.targets:
+            raise ControlError("Вы перешли в выбранное окно. Фоновый ввод остановлен.")
+        current = self.independent.current if self.independent else (self.foreground() if active else None)
+        if (not identity or (active and current != hwnd)
                 or not self.gui.IsWindow(hwnd) or not self.gui.IsWindowVisible(hwnd)
                 or not self.gui.IsWindowEnabled(hwnd) or (active and self.gui.IsIconic(hwnd))
-                or self.process.GetWindowThreadProcessId(hwnd) != identity[:2]):
+                # pywin32 returns a list on some builds and a tuple on others.
+                or tuple(self.process.GetWindowThreadProcessId(hwnd)) != identity[:2]):
+            raise ControlError(_CHANGED)
+        hosted = getattr(self, "_hosted", {}).get(hwnd)
+        if hosted:
+            import psutil
+            child, tid, pid, born = hosted
+            if (not self.gui.IsChild(hwnd, child) or not self.gui.IsWindowVisible(child)
+                    or tuple(self.process.GetWindowThreadProcessId(child)) != (tid, pid)):
+                raise ControlError(_CHANGED)
+            try:
+                if psutil.Process(pid).create_time() != born:
+                    raise ControlError(_CHANGED)
+            except psutil.Error:
+                raise ControlError(_CHANGED) from None
+        title = self.gui.GetWindowText(hwnd).strip()
+        if (self._cloaked(hwnd) or not title or
+                title.removeprefix("*").strip() != identity[3].removeprefix("*").strip()):
             raise ControlError(_CHANGED)
         _check(cancel)
 
     @_window_call
-    def focus(self, hwnd, cancel):
+    def refresh_title(self, hwnd, cancel):
+        """Re-verify the same process/HWND after intentional navigation and sync its title."""
+        import psutil
+        _check(cancel)
+        identity = self.targets.get(hwnd)
+        if self.independent and self.foreground() in self.targets:
+            raise ControlError("Вы перешли в выбранное окно. Фоновый ввод остановлен.")
+        current = self.independent.current if self.independent else self.foreground()
+        if (not identity or current != hwnd
+                or not self.gui.IsWindow(hwnd) or not self.gui.IsWindowVisible(hwnd)
+                or not self.gui.IsWindowEnabled(hwnd) or self.gui.IsIconic(hwnd)
+                or tuple(self.process.GetWindowThreadProcessId(hwnd)) != identity[:2]):
+            raise ControlError(_CHANGED)
+        tid, pid, born, _ = identity
+        try:
+            if psutil.Process(pid).create_time() != born:
+                raise ControlError(_CHANGED)
+        except psutil.Error:
+            raise ControlError(_CHANGED) from None
+        hosted = getattr(self, "_hosted", {}).get(hwnd)
+        if hosted:
+            child, ctid, cpid, cborn = hosted
+            if (not self.gui.IsChild(hwnd, child) or not self.gui.IsWindowVisible(child)
+                    or tuple(self.process.GetWindowThreadProcessId(child)) != (ctid, cpid)):
+                raise ControlError(_CHANGED)
+            try:
+                if psutil.Process(cpid).create_time() != cborn:
+                    raise ControlError(_CHANGED)
+            except psutil.Error:
+                raise ControlError(_CHANGED) from None
+        title = self.gui.GetWindowText(hwnd).strip()
+        if self._cloaked(hwnd) or not title:
+            raise ControlError(_CHANGED)
+        self.targets[hwnd] = (tid, pid, born, title)
+        _check(cancel)
+        return title
+
+    sync_title = refresh_title
+
+    @_window_call
+    def focus(self, hwnd, cancel, *, source=None):
         import psutil
         self.check(hwnd, cancel, active=False)
         _, pid, born, title = self.targets[hwnd]
         try:
-            if psutil.Process(pid).create_time() != born or self.gui.GetWindowText(hwnd).strip() != title:
+            if (psutil.Process(pid).create_time() != born or self._cloaked(hwnd)
+                    or (not self.independent and self.gui.GetWindowText(hwnd).strip() != title)):
                 raise ControlError(_CHANGED)
         except (psutil.Error, self.gui.error, OSError):
             raise ControlError(_CHANGED) from None
+        if self.independent:
+            if source is not None:
+                self.check(source, cancel)
+            self._check_popup(hwnd)
+            if self.gui.IsIconic(hwnd):
+                raise ControlError("Разверните окно перед запуском фонового ввода.")
+            self.independent.current = hwnd
+            self.check(hwnd, cancel)
+            return
+        # After a preview, the only legitimate interruption is Astra's own
+        # review dialog. Never take focus back from a newly opened search box.
+        current = self.foreground()
+        if (getattr(cancel, "live", None) and source is None and current not in (hwnd, self._live_origin)
+                and (not current or self.process.GetWindowThreadProcessId(current)[1] != os.getpid())):
+            raise ControlError("Активное приложение сменилось. Ввод отменён.")
+        if source is not None:
+            self.check(source, cancel)
+            if current != source:
+                raise ControlError(_CHANGED)
+        elif getattr(self, "_observed_field", None) and current != hwnd:
+            if not current or self.process.GetWindowThreadProcessId(current)[1] != os.getpid():
+                raise ControlError("Фокус перешёл в другое окно. Выберите нужное окно заново.")
+        self._check_popup(hwnd)
         if self.gui.IsIconic(hwnd):
             _check(cancel)
             self.user.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
         if self.foreground() != hwnd:
+            if source is not None:
+                self.check(source, cancel)
             _check(cancel)
             try:
                 self.gui.SetForegroundWindow(hwnd)
@@ -146,11 +401,130 @@ class WindowsDesktop:
             if cancel.wait(.005):
                 raise InterruptedError
         self.check(hwnd, cancel)
+        self._check_popup(hwnd)
+        if getattr(self, "_automatic", False) or getattr(cancel, "live", None):
+            self._wait_for_field(hwnd, cancel)
+
+    @_window_call
+    def point(self, hwnd, point, cancel, *, box=None, label=""):
+        """A guide never moves or clicks the system mouse."""
+        from .pc_cursor import show_cursor
+        with _physical_pixels(self.user), self._uncover(cancel, dict(x=point[0], y=point[1])):
+            self.check(hwnd, cancel)
+            if not show_cursor(hwnd, point, cancel, dwell=1.6, box=box, label=label):
+                raise ControlError("Надпись перекрыта другим окном. Освободите её и попробуйте снова.")
+            self.check(hwnd, cancel)
+
+    @_window_call
+    def close_window(self, hwnd, cancel, *, allow_unsaved=False):
+        """Politely request window close via WM_CLOSE (never TerminateProcess)."""
+        import psutil
+        _check(cancel)
+        identity = self.targets.get(hwnd)
+        if (not identity or not self.gui.IsWindow(hwnd)
+                or tuple(self.process.GetWindowThreadProcessId(hwnd)) != identity[:2]):
+            raise ControlError(_CHANGED)
+        _, pid, born, _ = identity
+        try:
+            if psutil.Process(pid).create_time() != born:
+                raise ControlError(_CHANGED)
+        except psutil.Error:
+            raise ControlError(_CHANGED) from None
+        hosted = getattr(self, "_hosted", {}).get(hwnd)
+        if hosted:
+            child, ctid, cpid, cborn = hosted
+            if (not self.gui.IsChild(hwnd, child)
+                    or tuple(self.process.GetWindowThreadProcessId(child)) != (ctid, cpid)):
+                raise ControlError(_CHANGED)
+            try:
+                if psutil.Process(cpid).create_time() != cborn:
+                    raise ControlError(_CHANGED)
+            except psutil.Error:
+                raise ControlError(_CHANGED) from None
+        title = self.gui.GetWindowText(hwnd).strip()
+        if title.startswith("*") and not allow_unsaved:
+            return "unsaved"
+        _check(cancel)
+        if not self.user.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
+            raise ControlError("Windows отклонила запрос на закрытие окна.")
+        deadline = time.monotonic() + 1.2
+        while time.monotonic() < deadline:
+            if not self.gui.IsWindow(hwnd):
+                return "closed"
+            if hosted and not self.gui.IsWindowVisible(hwnd):
+                return "closed"
+            popup = self.user.GetLastActivePopup(hwnd)
+            if popup and popup != hwnd and self.gui.IsWindowVisible(popup):
+                return "prompt"
+            if cancel.wait(.05):
+                raise InterruptedError
+        if not self.gui.IsWindow(hwnd) or (hosted and not self.gui.IsWindowVisible(hwnd)):
+            return "closed"
+        popup = self.user.GetLastActivePopup(hwnd)
+        if popup and popup != hwnd and self.gui.IsWindowVisible(popup):
+            return "prompt"
+        return "still_open"
+
+    @_window_call
+    def read_calculator_result(self, hwnd, cancel):
+        """Read the displayed value from Windows Calculator via UIA AutomationId."""
+        import re
+        from .pc_independent import _automation, _client
+
+        self.check(hwnd, cancel)
+        with _physical_pixels(self.user):
+            try:
+                with _client() as client:
+                    uia = _automation()
+                    root = client.ElementFromHandle(hwnd)
+                    if not root or root.CurrentNativeWindowHandle != hwnd:
+                        return None
+                    cond = client.CreatePropertyCondition(uia.UIA_AutomationIdPropertyId, "CalculatorResults")
+                    el = root.FindFirst(uia.TreeScope_Descendants, cond)
+                    if not el:
+                        return None
+                    raw = (el.CurrentName or "").strip()
+                    if not raw:
+                        return None
+                    cleaned = re.sub(
+                        r"^(?:отображать\s+как|дисплей(?:\s+показывает)?|результат|display\s+is)\s*[:：]?\s*",
+                        "",
+                        raw,
+                        flags=re.I,
+                    ).strip()
+                    return cleaned or None
+            except InterruptedError:
+                raise
+            except Exception:
+                return None
+
+    @contextmanager
+    def _uncover(self, cancel, action):
+        make_room = getattr(getattr(cancel, "live", None), "make_room", None)
+        if self.independent or not make_room or "x" not in action:
+            yield
+            return
+        points = ((action["x"], action["y"]),)
+        if "to_x" in action:
+            points += ((action["to_x"], action["to_y"]),)
+        try:
+            make_room(points, cancel)
+            _check(cancel)
+            yield
+        finally:
+            make_room((), cancel)
+
+    def _check_popup(self, hwnd):
+        popup = self.user.GetLastActivePopup(hwnd)
+        if popup and popup != hwnd and self.gui.IsWindowVisible(popup):
+            raise ControlError("Открыт отдельный диалог. Выберите его для новой команды.")
 
     def field(self, hwnd):
         identity = self.targets.get(hwnd)
         if not identity:
             raise ControlError(_CHANGED)
+        if self.independent:
+            return self.independent.field(hwnd)
         info = _ThreadInfo(ct.sizeof(_ThreadInfo))
         if (not self.user.GetGUIThreadInfo(identity[0], ct.byref(info))
                 or info.active != hwnd or not info.focus):
@@ -158,18 +532,75 @@ class WindowsDesktop:
         return info.focus
 
     @_window_call
+    def selected_text(self, hwnd, cancel):
+        from .pc_access import selected_text
+        self.check(hwnd, cancel)
+        with _physical_pixels(self.user):
+            area = self._area(hwnd)
+            try:
+                text = selected_text(hwnd, area)
+            except Exception:
+                # Most games and some custom controls don't publish TextPattern.
+                text = ""
+        self.check(hwnd, cancel)
+        return text
+
+    @_window_call
+    def conversation_controls(self, hwnd, cancel):
+        from .pc_access import conversation_controls
+        self.check(hwnd, cancel)
+        self._check_popup(hwnd)
+        with _physical_pixels(self.user):
+            area = self._area(hwnd)
+            try:
+                controls = conversation_controls(hwnd, area, cancel)
+            except (ControlError, InterruptedError):
+                raise
+            except Exception:
+                raise ControlError("Мессенджер не открыл элементы окна для проверки в Windows.") from None
+            if self._area(hwnd) != area:
+                raise ControlError(_CHANGED)
+        self.check(hwnd, cancel)
+        return controls
+
+    @_window_call
+    def find_label(self, hwnd, label, cancel):
+        from .pc_access import find_control_by_label
+        self.check(hwnd, cancel)
+        self._check_popup(hwnd)
+        with _physical_pixels(self.user):
+            area = self._area(hwnd)
+            try:
+                found = find_control_by_label(hwnd, area, label, cancel)
+            except (ControlError, InterruptedError):
+                raise
+            except Exception:
+                found = None
+            if found is not None and self._area(hwnd) != area:
+                raise ControlError(_CHANGED)
+        self.check(hwnd, cancel)
+        return found
+
+    @_window_call
     def area(self, hwnd):
         """Visible client rectangle, clipped to the display that contains most of the window."""
         with _physical_pixels(self.user):
             return self._area(hwnd)
 
+    def _client(self, hwnd):
+        # Map both corners. The size reported in client units is not always
+        # the physical extent on a monitor with a different DPI.
+        width, height = self.gui.GetClientRect(hwnd)[2:]
+        left, top = self.gui.ClientToScreen(hwnd, (0, 0))
+        right, bottom = self.gui.ClientToScreen(hwnd, (width, height))
+        return left, top, right, bottom
+
     def _area(self, hwnd):
         api = self.input.api
         monitor = api.GetMonitorInfo(api.MonitorFromWindow(hwnd, 2))["Monitor"]
-        left, top = self.gui.ClientToScreen(hwnd, (0, 0))
-        _, _, width, height = self.gui.GetClientRect(hwnd)
+        left, top, right, bottom = self._client(hwnd)
         x, y = max(left, monitor[0]), max(top, monitor[1])
-        w, h = min(left + width, monitor[2]) - x, min(top + height, monitor[3]) - y
+        w, h = min(right, monitor[2]) - x, min(bottom, monitor[3]) - y
         if w <= 0 or h <= 0:
             raise ControlError(_CHANGED)
         return x, y, w, h
@@ -181,19 +612,63 @@ class WindowsDesktop:
 
         with _physical_pixels(self.user):
             self.check(hwnd, cancel)
+            self._check_popup(hwnd)
+            if getattr(cancel, "live", None) and not self.independent:
+                self._guard_control(None, cancel, inspecting=True, hwnd=hwnd)
+            if getattr(self, "_pending_edit", None) == hwnd:
+                # A delayed repaint can add Notepad's unsaved marker. Bind
+                # it before the next preview, never while returning from one.
+                self._pending_edit = None
+                meta = self.targets[hwnd]
+                title = self.gui.GetWindowText(hwnd).strip()
+                if title.removeprefix("*").strip() != meta[3].removeprefix("*").strip():
+                    raise ControlError(_CHANGED)
+                self.targets[hwnd] = (*meta[:3], title)
             area = self._area(hwnd)
             left, top, right, bottom = self.gui.GetWindowRect(hwnd)
             self.check(hwnd, cancel)
             self._observed_field = (hwnd, self.field(hwnd))
-            frame = ImageGrab.grab(window=hwnd)
+            rendered = bool(self.independent)
+            if self.independent:
+                frame = _render_window(hwnd, right - left, bottom - top)
+            else:
+                frame = None
+                try:
+                    frame = ImageGrab.grab(window=hwnd)
+                except Exception:
+                    frame = None
+                black = False
+                if frame is not None:
+                    rgb = frame if frame.mode == "RGB" else frame.convert("RGB")
+                    try:
+                        black = rgb.getbbox() is None
+                    finally:
+                        if rgb is not frame:
+                            rgb.close()
+                if frame is None or black:
+                    if frame is not None:
+                        frame.close()
+                        frame = None
+                    # Chromium/Electron GPU surfaces (Discord, Chrome, Edge) can
+                    # return an all-black frame from ImageGrab; fall back cleanly
+                    # to PrintWindow (PW_RENDERFULLCONTENT) on the exact granted HWND.
+                    frame = _render_window(hwnd, right - left, bottom - top)
+                    rendered = True
             try:
                 self.check(hwnd, cancel)
+                if self.independent:
+                    self._check_popup(hwnd)
                 if self._area(hwnd) != area:
                     raise ControlError(_CHANGED)
-                if frame.size != (right - left, bottom - top):
-                    left, top = self.gui.ClientToScreen(hwnd, (0, 0))
-                    if frame.size != self.gui.GetClientRect(hwnd)[2:]:
-                        raise ControlError("Не удалось сопоставить снимок с размером окна.")
+                cx, cy, cr, cb = self._client(hwnd)
+                is_client = not rendered and frame.size == (cr - cx, cb - cy)
+                is_window = frame.size == (right - left, bottom - top)
+                if is_client and is_window and (cx, cy) != (left, top):
+                    raise ControlError("Не удалось определить границы снимка окна.")
+                if is_client:
+                    left, top = cx, cy
+                elif not is_window:
+                    raise ControlError("Не удалось сопоставить снимок с размером окна.")
                 x, y, w, h = area
                 if not (0 <= x-left <= frame.width-w and 0 <= y-top <= frame.height-h):
                     raise ControlError(_CHANGED)
@@ -205,10 +680,96 @@ class WindowsDesktop:
                 if frame is not None:
                     frame.close()
 
+    def _is_chromium(self, hwnd):
+        if not hwnd:
+            return False
+        try:
+            return self.gui.GetClassName(hwnd) == "Chrome_WidgetWin_1"
+        except Exception:
+            return False
+
+    def _guard_control(self, action, cancel, *, inspecting=False, hwnd=None):
+        """Check the focused field or actual hit target without reading its value."""
+        from .pc_independent import _client, _automation
+        from .pc_live import sensitive
+
+        _check(cancel)
+        target_hwnd = hwnd or self.foreground()
+        chromium = False
+        if target_hwnd and (inspecting or (action and action.get("action") in {"key", "type"})):
+            if target_hwnd == self.foreground() and self._is_chromium(target_hwnd):
+                try:
+                    self.field(target_hwnd)
+                    chromium = True
+                except ControlError:
+                    chromium = False
+        try:
+            with _client() as client:
+                uia = _automation()
+                element = None
+                if action and "x" in action:
+                    element = client.ElementFromPoint(uia.tagPOINT(action["x"], action["y"]))
+                else:
+                    try:
+                        element = client.GetFocusedElement()
+                    except Exception:
+                        if not chromium:
+                            raise
+                        element = None
+                    if not element and chromium:
+                        # Waking Chromium's lazy UIA tree via ElementFromHandle often
+                        # makes the real focused element (including password fields) visible.
+                        root_el = None
+                        try:
+                            root_el = client.ElementFromHandle(target_hwnd)
+                        except Exception:
+                            root_el = None
+                        if root_el is not None:
+                            if root_el.CurrentIsPassword:
+                                raise ControlError("Защищённое или недоступное поле. Управление у вас.")
+                            try:
+                                element = client.GetFocusedElement()
+                            except Exception:
+                                element = None
+                        if not element:
+                            if inspecting:
+                                _check(cancel)
+                                return
+                            if root_el is not None:
+                                element = root_el
+                if not element or element.CurrentIsPassword:
+                    raise ControlError("Защищённое или недоступное поле. Управление у вас.")
+                if inspecting or getattr(cancel, "verified_input", False):
+                    return
+                role = element.CurrentControlType
+                if role in (uia.UIA_ButtonControlTypeId, uia.UIA_HyperlinkControlTypeId, uia.UIA_MenuItemControlTypeId):
+                    if sensitive((element.CurrentName or "")[:150]):
+                        raise ControlError("Проверьте действие на экране и подтвердите его самостоятельно.")
+                if action and action.get("keys") == ["enter"] and role == uia.UIA_EditControlTypeId:
+                    import re
+                    if re.search(r"сообщени|message|reply|chat|отправ", element.CurrentName or "", re.I):
+                        raise ControlError("Для отправки сообщения используйте «Мессенджер» с проверкой текста.")
+        except (ControlError, InterruptedError):
+            raise
+        except Exception:
+            if inspecting and chromium:
+                _check(cancel)
+                return
+            raise ControlError("Windows не смогла проверить поле. Попробуйте режим «С проверкой».") from None
+        _check(cancel)
+
     @_window_call
     def perform(self, action, hwnd, area, cancel):
-        self.check(hwnd, cancel)
-        with _physical_pixels(self.user):
+        allow_sync = getattr(cancel, "allow_title_change", False) or getattr(self, "_allow_title_sync", False)
+        if allow_sync:
+            self.refresh_title(hwnd, cancel)
+        else:
+            self.check(hwnd, cancel)
+        with _physical_pixels(self.user), self._uncover(cancel, action):
+            if allow_sync:
+                self.refresh_title(hwnd, cancel)
+            else:
+                self.check(hwnd, cancel)
             keyboard = action["action"] in {"key", "type"}
             field = self.field(hwnd) if keyboard else None
             observed = getattr(self, "_observed_field", None)
@@ -216,17 +777,39 @@ class WindowsDesktop:
                 raise ControlError(_CHANGED)
 
             def guard(point=None):
-                self.check(hwnd, cancel)
+                if getattr(cancel, "allow_title_change", False) or getattr(self, "_allow_title_sync", False):
+                    self.refresh_title(hwnd, cancel)
+                else:
+                    self.check(hwnd, cancel)
+                if keyboard or self.independent:
+                    self._check_popup(hwnd)
                 if self._area(hwnd) != area or (keyboard and self.field(hwnd) != field):
                     raise ControlError(_CHANGED)
-                if point is not None:
+                if point is not None and not self.independent:
                     target = self.gui.WindowFromPoint(point)
                     if not target or self.gui.GetAncestor(target, 2) != hwnd:  # GA_ROOT
                         raise ControlError("Точка перекрыта другим окном. Управление у вас.")
                 _check(cancel)
 
+            if self.independent:
+                self.independent.perform(action, hwnd, area, guard, cancel)
+                self.check(hwnd, cancel)
+                return
+            if getattr(cancel, "live", None):
+                if action["action"] not in {"scroll", "move"}:
+                    self._guard_control(action, cancel, hwnd=hwnd)
+                if "x" in action and action["action"] != "scroll":
+                    from .pc_cursor import show_cursor
+                    point = action["x"], action["y"]
+                    guard(point)
+                    show_cursor(hwnd, point, cancel, origin=self.input.api.GetCursorPos(), dwell=.08,
+                                box=getattr(cancel, "_highlight_box", None))
             self.input.perform(action, guard, cancel)
             _check(cancel)
-            # A legitimate edit can change the title (e.g. an unsaved document).
+            # A legitimate edit or navigation can change the title.
             if self.foreground() == hwnd:
-                self.targets[hwnd] = (*self.targets[hwnd][:3], self.gui.GetWindowText(hwnd).strip())
+                if getattr(cancel, "allow_title_change", False) or getattr(self, "_allow_title_sync", False):
+                    self.refresh_title(hwnd, cancel)
+                else:
+                    self.check(hwnd, cancel)
+                self._pending_edit = hwnd if keyboard and observed else None

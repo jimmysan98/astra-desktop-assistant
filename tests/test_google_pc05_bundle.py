@@ -149,11 +149,14 @@ def _make_spec_sandbox(tmp_path: Path, *, with_release: bool, dll_bytes: bytes =
     (sb / "ui" / "avatar").mkdir(parents=True)
     (sb / "ui" / "assets").mkdir(parents=True)
     (sb / "resources" / "silero").mkdir(parents=True)
+    (sb / "resources" / "vision").mkdir(parents=True)
     (sb / "resources" / "models").mkdir(parents=True)
     (sb / "resources" / "icons").mkdir(parents=True)
     (sb / "ui" / "avatar" / "avatar.html").write_text("<html></html>", encoding="utf-8")
     (sb / "ui" / "assets" / "white_haired_girl.vrm").write_bytes(b"local-only")
     (sb / "resources" / "silero" / "silero_vad.onnx").write_bytes(b"vad")
+    (sb / "resources" / "vision" / "object_detection_nanodet_2022nov.onnx").write_bytes(b"detector")
+    (sb / "resources" / "vision" / "LICENSE").write_bytes(b"fixture")
     (sb / "resources" / "models" / "v5_6_ru.pt").write_bytes(b"tts")
     (sb / "resources" / "icons" / "astra-v2.ico").write_bytes(b"ico")
     (sb / "run_astra.py").write_text("def main(): return 0\n", encoding="utf-8")
@@ -641,6 +644,8 @@ def test_ui_resource_graph_and_required_offline_assets() -> None:
     for res_rel in (
         "resources/icons/astra-v2.ico",
         "resources/silero/silero_vad.onnx",
+        "resources/vision/object_detection_nanodet_2022nov.onnx",
+        "resources/vision/LICENSE",
         "resources/vosk/vosk-model-small-ru-0.22/am/final.mdl",
     ):
         assert (ROOT / res_rel).is_file(), f"Не найден обязательный ресурс: {res_rel}"
@@ -666,6 +671,7 @@ def test_required_runtime_and_dynamic_modules_exist_and_spec_covers_groups() -> 
     # Все реально необходимые для запуска из исходников Python-зависимости доступны в .venv
     for mod in (
         "PIL.Image", "PIL.ImageGrab", "PIL.ImageChops", "PIL.ImageOps",
+        "PIL.ImageDraw", "PIL.ImageFont", "comtypes.client",
         "PIL.JpegImagePlugin", "PIL.PngImagePlugin", "PIL.WebPImagePlugin", "PIL.BmpImagePlugin",
         "winrt.windows.media.ocr", "winrt.windows.graphics.imaging",
         "winrt.windows.globalization", "winrt.windows.storage.streams",
@@ -685,11 +691,14 @@ def test_required_runtime_and_dynamic_modules_exist_and_spec_covers_groups() -> 
     hidden = _parse_spec_hiddenimports()
     assert any(m.startswith("winrt.") for m in hidden)
     assert any(m.startswith("PIL.") for m in hidden)
+    assert {"comtypes.client", "PIL.ImageDraw", "PIL.ImageFont"} <= hidden
     assert {"win32gui", "win32api", "win32con", "win32process", "win32crypt"} <= hidden
     assert {"bottle", "pypdf", "defusedxml.ElementTree", "onnxruntime", "numpy"} <= hidden
     for pc_mod in (
         "astra_assistant.app.pc_commands",
         "astra_assistant.app.pc_control",
+        "astra_assistant.app.pc_cursor",
+        "astra_assistant.app.pc_independent",
         "astra_assistant.app.pc_vision",
         "astra_assistant.app.pc_windows",
         "astra_assistant.app.pc_win_input",

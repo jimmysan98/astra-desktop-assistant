@@ -134,9 +134,11 @@ def test_only_two_defaults_and_legacy_profiles_without_personal_vrm(tmp_path, mo
 @pytest.mark.parametrize("scale", [0, True, -10, 121, "95", 90.2])
 def test_scale_validation(tmp_path, scale):
     api = api_at(tmp_path)
+    before = api._runtime.services.avatar_scale
+    assert before == 115
     with pytest.raises(ValueError):
         api.set_avatar_scale(scale)
-    assert api._runtime.services.avatar_scale == 100
+    assert api._runtime.services.avatar_scale == before
 
 
 def test_native_picker_and_recovery_without_original(tmp_path):

@@ -23,7 +23,7 @@ _DIGIT_0_100_RE = re.compile(r"^(?:0|[1-9][0-9]?|100)$")
 _TOKEN_RE = re.compile(r"[а-яa-z0-9]+|%|,")
 
 _WAKE_PREFIXES = frozenset({"эй", "слушай"})
-_WAKE_WORDS = frozenset({"астра", "джарвис", "astra", "jarvis"})
+_WAKE_WORDS = frozenset({"астра", "остра", "астро", "джарвис", "astra", "jarvis"})
 
 _POLITE_SINGLE = frozenset({"пожалуйста"})
 _POLITE_PAIRS = frozenset({

@@ -56,7 +56,7 @@ export async function initPreferences(api) {
     #pf-ai .pref-key label {flex:1 1 175px}
     #pf-ai #pf-catalog-note {flex:1 1 155px;overflow-wrap:anywhere}
     #pf-ai #pf-local {line-height:1.65}
-    #preferences:has(#pf-ai:not([hidden])) .pref-save {position:static}
+    #preferences:has(#pf-ai:not([hidden]),#pf-speech:not([hidden])) .pref-save {position:static}
     #pf-mic-info {min-height:20px;font-weight:500}
     #pf-mic-info[data-state="speaking"] {color:#56c6a1}
     #pf-mic-info[data-state="recognizing"] {color:#e8b35c}
@@ -112,7 +112,7 @@ export async function initPreferences(api) {
           <button class="clay-btn" type="button" id="pf-listen">Включить микрофон</button>
           <button class="clay-btn" type="button" id="pf-devices">Обновить список</button>
         </div>
-        <p>Выберите микрофон (например, Fifine или Steam Streaming) и сохраните профиль либо нажмите «Включить микрофон».</p>
+        <p>Чтобы применить выбор, сохраните профиль или включите микрофон.</p>
         <label><span>Громкость Астры · <output id="pf-gain"></output></span><input type="range" min="0" max="100" id="pf-volume"></label>
       </section>
       <section class="settings-section-card control-card" id="pf-ai">
@@ -142,7 +142,7 @@ export async function initPreferences(api) {
           <label id="pf-manual">Модель чата<input id="pf-model" maxlength="256" spellcheck="false" autocomplete="off" placeholder="Выберите из каталога или введите ID модели"></label>
           <div id="pf-deepseek-pc" class="pref-row" hidden>
             <button class="clay-btn" type="button" id="pf-flash">Выбрать deepseek-flash</button>
-            <p>Для управления ПК Flash видит снимки выбранного окна после вашего разрешения. Другим моделям DeepSeek Астра передаёт распознанный текст с координатами.</p>
+            <p>В чате Flash получает изображения при отправке вложений и при облачном разборе экрана. Другие модели DeepSeek получают распознанный текст и локальные описания. Для управления ПК нужно отдельное разрешение на снимки выбранного окна.</p>
           </div>
           <div id="pf-list" hidden>
             <input type="search" id="pf-filter" autocomplete="off" aria-label="Поиск моделей" placeholder="Найти модель по названию">
@@ -338,7 +338,8 @@ export async function initPreferences(api) {
   };
   el('model').oninput = () => { markModel(); status(''); };
   let listening = false, micError = '', level = 0, speaking = false, stateText = '';
-  let defaultDevice = '', availableDevices = [], micRaf = null;
+  let defaultDevice = '', activeDevice = '', availableDevices = [], micRaf = null;
+  let inputSelection = !native, inputsLoaded = false, micRevision = 0;
   function micStateKind() {
     if (micError) return 'error';
     if (!listening) return 'off';
@@ -350,9 +351,13 @@ export async function initPreferences(api) {
   function updateDeviceNote() {
     const selected = el('microphone').value;
     const saved = profile.microphone || '';
-    const activeName = saved || defaultDevice || 'Устройство по умолчанию';
-    if (native) {
-      el('mic-device').textContent = 'Активный движок: системный WASAPI (устройство по умолчанию).';
+    const activeName = (listening && activeDevice) || saved || defaultDevice || 'Устройство по умолчанию';
+    if (!inputsLoaded) {
+      el('mic-device').textContent = micError || 'Проверяю микрофоны Windows…';
+      return;
+    }
+    if (!inputSelection) {
+      el('mic-device').textContent = 'Эта версия ядра использует вход Windows по умолчанию. Для выбора микрофона обновите Астру.';
       return;
     }
     if (selected !== saved) {
@@ -360,11 +365,13 @@ export async function initPreferences(api) {
       el('mic-device').textContent = `Выбрано: ${targetName} (не сохранено · сейчас: ${activeName})`;
       return;
     }
-    if (saved && availableDevices.length && !availableDevices.includes(saved)) {
+    if (saved && !availableDevices.includes(saved)) {
       el('mic-device').textContent = `Устройство «${saved}» сейчас не подключено. Выберите другое или обновите список.`;
       return;
     }
-    el('mic-device').textContent = `Активный вход: ${activeName}`;
+    el('mic-device').textContent = !saved && !defaultDevice && !availableDevices.length
+      ? 'Нет доступных микрофонов. Подключите устройство и обновите список.'
+      : (listening ? 'Активный вход WASAPI · ' : 'Вход WASAPI · ') + activeName;
   }
   function renderMicStatus() {
     micRaf = null;
@@ -410,14 +417,16 @@ export async function initPreferences(api) {
   el('microphone').onchange = () => {
     updateDeviceNote();
     if (el('microphone').value !== profile.microphone) {
-      status('Микрофон выбран — нажмите «Сохранить профиль» или «Включить микрофон».');
+      status(listening ? 'Нажмите «Сохранить профиль», чтобы переключить микрофон.' :
+        'Микрофон выбран. Нажмите «Сохранить профиль» или «Включить микрофон».');
     }
   };
   window.addEventListener('astra-mic', ({detail:m}) => {
     if (!m || typeof m !== 'object') return;
     if (typeof m.running === 'boolean') {
+      micRevision++;
       listening = m.running;
-      if (!listening) { level = 0; speaking = false; }
+      if (!listening) { level = 0; speaking = false; activeDevice = ''; }
       micError = m.error || '';
       stateText = typeof m.message === 'string' ? m.message : '';
       micStatus(true);
@@ -433,24 +442,34 @@ export async function initPreferences(api) {
   });
   async function refreshDevices(selected, forceRefresh = false) {
     let devices = [];
+    const revision = micRevision;
     if (api.get_audio_input_state) {
       const info = await api.get_audio_input_state(forceRefresh);
       devices = Array.isArray(info?.devices) ? info.devices : [];
       defaultDevice = typeof info?.default === 'string' ? info.default : '';
-      if (typeof info?.running === 'boolean') listening = info.running;
-      if (info?.error && !listening) micError = info.error;
+      inputSelection = !native || info?.available === true;
+      if (revision === micRevision) {
+        if (typeof info?.running === 'boolean') listening = info.running;
+        activeDevice = listening && typeof info?.active === 'string' ? info.active : '';
+        micError = info?.error || '';
+      }
     } else {
       devices = await api.get_microphones();
       defaultDevice = '';
     }
     availableDevices = devices;
+    inputsLoaded = true;
     const select = el('microphone');
+    if (forceRefresh) selected = select.value;
     const defaultLabel = defaultDevice ? `Устройство по умолчанию (${defaultDevice})` : 'Устройство по умолчанию';
     select.replaceChildren(new Option(defaultLabel, ''));
-    if (selected && !devices.includes(selected)) select.add(new Option(selected + ' · недоступен', selected));
+    if (selected && !devices.includes(selected)) {
+      select.add(new Option(selected + (inputSelection ? ' · недоступен' : ' · сохранён в профиле'), selected));
+    }
     for (const id of devices) select.add(new Option(id, id));
     select.value = selected;
-    updateDeviceNote();
+    select.disabled = !inputSelection;
+    micStatus(true);
     return devices.length;
   }
   // Audio enumeration must not block the model picker or reset a saved input.
@@ -460,17 +479,21 @@ export async function initPreferences(api) {
     try { await refreshDevices(profile.microphone); }
     catch { micError = 'Не удалось получить список микрофонов Windows.'; }
     if (api.get_offline_stt_state) {
+      const revision = micRevision;
       const mic = await api.get_offline_stt_state().catch(()=>({}));
-      listening = Boolean(mic.running);
-      micError = mic.error || micError;
+      if (revision === micRevision) {
+        if (typeof mic.running === 'boolean') listening = mic.running;
+        micError = mic.error || micError;
+      }
     }
-    el('microphone').disabled = el('devices').disabled = Boolean(native);
+    el('microphone').disabled = !inputsLoaded || !inputSelection;
+    el('devices').disabled = inputsLoaded && !inputSelection;
     el('listen').disabled = !api.toggle_offline_stt;
     micStatus(true);
   }
   el('listen').onclick = async () => {
     const chosen = el('microphone').value;
-    if (chosen !== profile.microphone) {
+    if (!listening && chosen !== profile.microphone) {
       if (!api.save_profile) {
         status('Сначала сохраните выбор микрофона.', true);
         return;
@@ -578,8 +601,10 @@ export async function initPreferences(api) {
       if (el('secret').value.trim() || !keys[next.provider]) throw new Error('Сначала сохраните API-ключ провайдера.');
       if (!next.model) throw new Error('Выберите модель из списка или введите ID вручную.');
     }
+    const switched = next.microphone !== profile.microphone;
     check(await api.save_profile(next));
     Object.assign(profile,next);
+    if (switched) activeDevice = '';
     updateDeviceNote();
     send('profile',profile);
     status('Профиль сохранён');

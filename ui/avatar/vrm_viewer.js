@@ -90,6 +90,12 @@ export class VRMViewer {
     });
 
     this.renderer.setClearColor(0x000000, 0); // Pure transparency
+    // On CPU WebGL, supersampling quadruples the work on top of MSAA.
+    // Use the large-surface cap on those devices and retain full detail on GPUs.
+    const gl = this.renderer.getContext();
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    const device = info && gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+    this.softwareRenderer = /swiftshader|llvmpipe|softpipe|basic render driver|software rasterizer/i.test(device || '');
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -255,7 +261,7 @@ export class VRMViewer {
     if (this.renderer) {
       // Keep the original 1.25 cap on large 3D surfaces. Small desktop
       // figures have room for extra samples within the same GPU budget.
-      const cap = Math.min(this.options.maxPixelRatio, width * height <= 200000 ? 2 : 1.25);
+      const cap = Math.min(this.options.maxPixelRatio, !this.softwareRenderer && width * height <= 200000 ? 2 : 1.25);
       const pixelRatio = renderScale(width, height, cap);
       if (pixelRatio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(pixelRatio);
       this.renderer.setSize(width, height, false);

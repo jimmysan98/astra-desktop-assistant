@@ -24,6 +24,9 @@ ort = Path(find_spec("onnxruntime").origin).parent / "capi" / "onnxruntime.dll"
 vad = root / "resources" / "silero" / "silero_vad.onnx"
 if not ort.is_file() or not vad.is_file():
     raise FileNotFoundError("Missing onnxruntime/capi/onnxruntime.dll or resources/silero/silero_vad.onnx")
+vision = root / "resources" / "vision" / "object_detection_nanodet_2022nov.onnx"
+if not vision.is_file() or not (vision.parent / "LICENSE").is_file():
+    raise FileNotFoundError("Missing bundled NanoDet weights or license in resources/vision")
 if not any((root / "resources" / "models" / name).is_file() for name in ("v5_6_ru.pt", "v5_ru.pt")):
     print("No Silero TTS model bundled. Set ASTRA_SILERO_MODEL at runtime.")
 a = Analysis(
@@ -31,7 +34,7 @@ a = Analysis(
     pathex=[str(root.parent), str(release)],
     binaries=[(str(dll), "."), (str(pyd), "."), (str(ort), "onnxruntime/capi")]
              + collect_dynamic_libs("vosk"),
-    # Ship speech assets only. Language models are served by the chosen cloud provider.
+    # Ship speech assets and the local vision detector. Language models are served remotely.
     datas=[(str(root / "ui"), "ui")]
           + [(str(p), "resources/" + p.name) for p in (root / "resources").iterdir()
              if p.is_dir() and p.name != "models"]
@@ -48,6 +51,8 @@ a = Analysis(
         'astra_assistant.app.window_manager',
         'astra_assistant.app.contracts',
         'astra_assistant.app.pipeline',
+        'astra_assistant.app.live_stt',
+        'astra_assistant.app.avatar_library',
         'astra_assistant.app.providers',
         'astra_assistant.app.runtime',
         'astra_assistant.app.inference',
@@ -55,12 +60,22 @@ a = Analysis(
         'astra_assistant.app.voice_access',
         'astra_assistant.app.assistant_services',
         'astra_assistant.app.attachments',
+        'astra_assistant.app.displays',
+        'astra_assistant.app.local_vision',
         'astra_assistant.app.cloud_ai',
         'astra_assistant.app.cloud_session',
         'astra_assistant.app.desktop_api',
+        'astra_assistant.app.desktop_intents',
         'astra_assistant.app.overlay',
+        'astra_assistant.app.pc_access',
+        'astra_assistant.app.pc_apps',
         'astra_assistant.app.pc_commands',
         'astra_assistant.app.pc_control',
+        'astra_assistant.app.pc_live',
+        'astra_assistant.app.command_bar',
+        'astra_assistant.app.pc_cursor',
+        'astra_assistant.app.pc_independent',
+        'astra_assistant.app.pc_messages',
         'astra_assistant.app.pc_vision',
         'astra_assistant.app.pc_win_input',
         'astra_assistant.app.pc_windows',
@@ -74,6 +89,8 @@ a = Analysis(
         'onnxruntime',
         'PIL.Image',
         'PIL.ImageChops',
+        'PIL.ImageDraw',
+        'PIL.ImageFont',
         'PIL.ImageGrab',
         'PIL.ImageOps',
         'PIL.BmpImagePlugin',
@@ -115,6 +132,7 @@ a = Analysis(
         'pycaw.pycaw',
         'sounddevice',
         'comtypes',
+        'comtypes.client',
         'webview',
         'webview.platforms',
         'webview.platforms.winforms',

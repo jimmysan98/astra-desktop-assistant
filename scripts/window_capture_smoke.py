@@ -68,6 +68,8 @@ def main():
                 gui.SetLayeredWindowAttributes(hwnd, 0, 0, win32con.LWA_ALPHA)
                 gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
                 gui.UpdateWindow(hwnd)
+                assert not desktop._cloaked(hwnd), "DWM did not expose the fixture on the current desktop"
+                print("PASS | DWM visibility for our test window")
                 # An invisible test surface cannot have real foreground or focus.
                 # Use real Win32 geometry, image, crop, JPEG and recheck code.
                 with patch.object(desktop, "check", only_fixture), patch.object(desktop, "field", return_value=hwnd):

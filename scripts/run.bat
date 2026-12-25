@@ -39,6 +39,7 @@ if not defined PYTHON_EXE (
 
 if not defined PYTHON_EXE (
     echo [Astra Run Error] 64-bit Python 3.13 is required.
+    echo See SOURCE_SETUP.md for the full Windows setup guide.
     echo Create .venv manually and install dependencies from requirements-streaming.txt:
     echo   py -3.13 -m venv .venv
     echo   .\.venv\Scripts\python.exe -m pip install -r requirements-streaming.txt
@@ -54,6 +55,7 @@ echo [Astra] Checking runtime dependencies...
 call "%PYTHON_EXE%" %PYTHON_ARGS% -c "import webview, aiohttp, PIL, psutil, sounddevice, vosk, win32gui, win32crypt, cffi" >nul 2>&1
 if errorlevel 1 (
     echo [Astra Run Error] Required dependencies are missing. Automatic installation is disabled.
+    echo See SOURCE_SETUP.md for the full Windows setup guide.
     echo Create .venv and install dependencies manually:
     echo   py -3.13 -m venv .venv
     echo   .\.venv\Scripts\python.exe -m pip install -r requirements-streaming.txt

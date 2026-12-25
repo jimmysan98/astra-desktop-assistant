@@ -73,6 +73,7 @@ class AvatarController {
         if (connection !== 'ready') {
           this.hasGlobalCursor = false;
           this.lipsync.resetStream();
+          this.pcBar.clearCaption();
         }
         this.updateBadge();
       },
@@ -198,6 +199,10 @@ class AvatarController {
 
   applyOverlayState(detail) {
     if (!detail || typeof detail !== 'object') return;
+    const oldHeight = this.barHeight;
+    if (Number.isFinite(detail.bar_height)) this.barHeight = Math.max(38, Math.min(318, detail.bar_height));
+    if (typeof detail.command_bar === 'boolean') this.commandBar = detail.command_bar;
+    if (typeof detail.bar_visible === 'boolean') this.barVisible = detail.bar_visible;
     if ('seat_lift' in detail || 'viewport' in detail || detail.pose && detail.pose !== 'sitting') {
       this.seatLift = detail.seat_lift ?? 0;
       this.positionSeat();
@@ -215,6 +220,7 @@ class AvatarController {
         this.viewer?.resize();
       }
     }
+    if (oldHeight !== this.barHeight) this.pcBar?.fitCaption();
     if (validAnchor(detail.anchor)) {
       this.anchor = this.viewer && (this.viewer.model !== 'kujira' || this.customFile)
         ? seatInstead(detail.anchor) : detail.anchor;
@@ -302,7 +308,9 @@ class AvatarController {
   receive(message) {
     switch (message.type) {
       case 'avatar.state': {
-        if (typeof message.fullscreen === 'boolean' && this.fullscreen !== message.fullscreen) {
+        // The compact shell owns visibility for both surfaces. Cursor events
+        // must not hide one half of the pair on a borderless desktop.
+        if (!this.commandBar && typeof message.fullscreen === 'boolean' && this.fullscreen !== message.fullscreen) {
           this.fullscreen = message.fullscreen;
           this.syncVisibility();
         }
@@ -322,7 +330,8 @@ class AvatarController {
         break;
       }
       case 'avatar.overlay':
-        if (message.controls) this.pcBar.update(message.controls);
+        if (message.caption) this.pcBar.caption(message.caption);
+        else if (message.controls) this.pcBar.update(message.controls);
         else this.applyOverlayState(message);
         break;
       case 'avatar.cue':

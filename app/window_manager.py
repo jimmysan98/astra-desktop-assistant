@@ -197,6 +197,7 @@ class WindowManager:
     ) -> None:
         self.avatar_win = avatar_window
         self.dashboard_win = dashboard_window
+        self.command_bar = None
         self.click_through_enabled: bool = False
 
         from .overlay import DesktopOverlay
@@ -212,12 +213,16 @@ class WindowManager:
         js_api: Optional[Any] = None,
         avatar_settings: Optional[WindowSettings] = None,
         dashboard_settings: Optional[WindowSettings] = None,
+        *,
+        compact: bool = False,
     ) -> Tuple[Any, Any]:
         """Instantiate pywebview windows for Avatar Overlay and Dashboard."""
         if not HAS_WEBVIEW or webview is None:
             raise RuntimeError("pywebview module is not installed or available.")
 
         screen_w, screen_h = Win32Utils.get_screen_resolution()
+        if compact:
+            self.overlay.remember_foreground()
 
         av_cfg = avatar_settings or config.avatar_window
         dash_cfg = dashboard_settings or config.dashboard_window
@@ -275,7 +280,7 @@ class WindowManager:
             resizable=dash_cfg.resizable,
             fullscreen=False,
             min_size=dash_cfg.min_size,
-            hidden=False,
+            hidden=compact,
             frameless=dash_cfg.frameless,
             easy_drag=False,  # Older profiles enable dragging from anywhere, including the canvas.
             shadow=True,
@@ -293,6 +298,21 @@ class WindowManager:
 
         from .overlay import configure_webview_composition, prepare_form
         configure_webview_composition()
+        if compact:
+            from .command_bar import CommandBar
+            from .overlay import BAR_WIDTH, BAR_HEIGHT
+            self._dashboard_visible = False
+            bar = self.command_bar = CommandBar(self, js_api)
+            bar._width = min(BAR_WIDTH, max(320, screen_w - 24))
+            bar_x = min(screen_w - bar._width - 6, avatar_x + (av_cfg.width - bar._width) // 2)
+            surface = webview.create_window(
+                title="Астра · Команды", url=str((DASHBOARD_HTML.parent / "bar.html").resolve()),
+                js_api=bar, width=bar._width, height=BAR_HEIGHT, min_size=(300, 76),
+                x=max(0, bar_x), y=max(6, avatar_y - BAR_HEIGHT), resizable=False,
+                frameless=True, easy_drag=False, shadow=False, focus=True, on_top=True,
+                transparent=True, background_color="#010203")
+            surface.events.before_show += prepare_form
+            bar._attach(surface)
         if hasattr(self.avatar_win, "events"):
             self.avatar_win.events.before_show += prepare_form
             self.avatar_win.events.loaded += self.overlay.start
@@ -436,7 +456,9 @@ class WindowManager:
     def close_all(self) -> None:
         """Destroy and close all pywebview windows."""
         self.overlay.stop()
-        for win in (self.avatar_win, self.dashboard_win):
+        if self.command_bar:
+            self.command_bar._shutdown()
+        for win in (self.command_bar and self.command_bar._window, self.dashboard_win, self.avatar_win):
             if win and hasattr(win, "destroy"):
                 try:
                     win.destroy()

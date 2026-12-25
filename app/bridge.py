@@ -56,6 +56,8 @@ class AstraBridge(DesktopAPI):
         self.avatar_win = avatar_window
         self.dashboard_win = dashboard_window
         self.window_manager = window_manager
+        self._caption_task = None
+        self._pending_caption = None
 
         # Mark internal objects as non-serializable so pywebview JS reflection skips them
         for obj in (avatar_window, dashboard_window, window_manager):
@@ -273,9 +275,12 @@ class AstraBridge(DesktopAPI):
             self.dashboard_win.evaluate_js("window.dispatchEvent(new Event('astra-open-chat'))")
 
     def open_avatar_pc(self) -> bool:
-        """Focus the normal PC composer. Clicking the avatar never submits a task."""
+        """Focus the desktop command bar, with the chat as a fallback."""
         if not self.dashboard_win:
             return False
+        if getattr(self.window_manager, "command_bar", None):
+            self.window_manager.command_bar._show()
+            return True
         if self.window_manager:
             self.window_manager.show_window("dashboard")
         self.dashboard_win.evaluate_js("window.dispatchEvent(new Event('astra-open-pc'))")
@@ -514,7 +519,37 @@ class AstraBridge(DesktopAPI):
     # -----------------------------------------------------------------------
     def _bind_avatar_controls(self, runtime):
         runtime.pipeline.avatar_controls = bool(self.avatar_win)
-        runtime.services.pc.show_review = self.dashboard_win.show if self.dashboard_win else None
+        runtime.pipeline.avatar_caption = self._queue_caption if self.avatar_win else None
+        runtime.pipeline.dashboard_window = self.dashboard_win
+        runtime.services.pc.show_review = self._show_pc_review if self.dashboard_win else None
+
+    def _show_pc_review(self):
+        # A voice command can arrive while the dashboard is minimized.
+        if self.window_manager:
+            self.window_manager.show_window("dashboard")
+        else:
+            self.dashboard_win.show()
+
+    def _queue_caption(self, caption):
+        # Called on the runtime loop. Coalesce missed phrases if the WebView is
+        # busy and keep its synchronous native call off the playback path.
+        self._pending_caption = caption
+        if self._caption_task is None or self._caption_task.done():
+            self._caption_task = asyncio.create_task(self._deliver_captions())
+
+    async def _deliver_captions(self):
+        while self._pending_caption is not None:
+            caption, self._pending_caption = self._pending_caption, None
+            window = self.avatar_win
+            send = getattr(window, "run_js", None) or getattr(window, "evaluate_js", None)
+            if not callable(send):
+                continue
+            payload = json.dumps({"type": "avatar.overlay", "caption": caption})
+            try:
+                await asyncio.to_thread(send, f"window.avatarController?.receive({payload})")
+            except Exception:
+                # The avatar can be reloaded or closed while the voice continues.
+                logger.debug("Avatar caption unavailable")
 
     def start_background_workers(self) -> None:
         if self._runtime is not None:
@@ -523,6 +558,8 @@ class AstraBridge(DesktopAPI):
         runtime = Runtime(core_ffi.streaming_core() if HAS_CORE else None, self._system_event)
         self._voices = runtime.access
         self._bind_avatar_controls(runtime)
+        if self.window_manager and getattr(self.window_manager, "command_bar", None):
+            self.window_manager.command_bar._bind(runtime)
         runtime.start()
         self._runtime = runtime
         if self.window_manager and hasattr(self.window_manager, "overlay"):
@@ -538,7 +575,9 @@ class AstraBridge(DesktopAPI):
     def _system_event(self, kind: str) -> None:
         if kind == "hotkey":
             for _ in core_ffi.poll_hotkey_events():
-                if self.window_manager:
+                if getattr(self.window_manager, "command_bar", None):
+                    self.window_manager.command_bar._toggle()
+                elif self.window_manager:
                     self.window_manager.toggle_all()
                 else:
                     self.toggle_avatar()

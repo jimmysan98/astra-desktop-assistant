@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Астра · Команды</title>
+  <link rel="stylesheet" href="bar.css">
+</head>
+<body>
+  <main id="bar">
+    <form id="command">
+      <button id="avatar" type="button" title="Показать аватар" aria-label="Показать аватар">
+        <img id="star" src="../assets/command-star.svg" width="30" height="30" alt="" draggable="false">
+      </button>
+      <input id="request" aria-label="Команда для Астры" placeholder="Что сделать в приложении?" spellcheck="false" autocomplete="off" maxlength="3000">
+      <button id="microphone" type="button" aria-label="Включить микрофон" title="Включить микрофон" aria-pressed="false" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v3.5"/></svg>
+      </button>
+      <button id="send" type="submit" aria-label="Выполнить" title="Выполнить · Enter" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+      <button id="stop" type="button" aria-label="Остановить задачу" title="Остановить · Esc" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>
+      </button>
+      <button id="hide" type="button" aria-label="Скрыть панель" title="Скрыть панель · Ctrl+Alt+A">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+    </form>
+    <div class="line">
+      <div class="level" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <span id="status" role="status">Запускаю Астру…</span>
+      <button id="options" type="button" aria-expanded="false" aria-controls="settings" title="Как Астра управляет компьютером">
+        <span id="mode">Сразу</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg>
+      </button>
+    </div>
+    <section id="permission" role="group" aria-label="Доступ модели" hidden>
+      <div class="scope" tabindex="0">
+        <p id="notice"></p>
+        <p id="details"></p>
+      </div>
+      <label for="remember"><input id="remember" type="checkbox"> Разрешать этой модели в следующих задачах</label>
+      <footer>
+        <button type="button" id="deny">Отмена</button>
+        <button type="button" id="allow">Разрешить один раз</button>
+      </footer>
+    </section>
+    <section id="settings" aria-label="Управление компьютером" hidden>
+      <div class="modes" role="group" aria-label="Режим управления">
+        <button data-mode="direct">Сразу</button>
+        <button data-mode="background">В фоне</button>
+        <button data-mode="review">С проверкой</button>
+      </div>
+      <p id="explanation"></p>
+      <label class="wake-toggle" for="wake-only"><input id="wake-only" type="checkbox"><span>Только по имени</span></label>
+      <div class="model"><span id="model"></span><button id="forget" hidden>Сбросить доступ</button><button id="ai">Настроить ИИ</button></div>
+      <footer>
+        <button id="chat" title="Открыть чат Астры">Чат</button>
+        <button id="show-avatar">Показать аватар</button>
+        <button id="example">Пример команды</button>
+        <kbd>Ctrl + Alt + A</kbd>
+      </footer>
+    </section>
+  </main>
+  <script type="module" src="bar.mjs"></script>
+</body>
+</html>

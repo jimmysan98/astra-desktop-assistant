@@ -350,6 +350,9 @@ class FakeWin32User:
         self.env._dpi_context = ctx
         return prev
 
+    def GetLastActivePopup(self, hwnd: int) -> int:
+        return hwnd
+
     def GetGUIThreadInfo(self, tid: int, info_ptr: Any) -> int:
         self.env.bump("GetGUIThreadInfo")
         obj = info_ptr._obj
@@ -492,7 +495,8 @@ class FakeWin32Gui:
 
     def ClientToScreen(self, _hwnd: int, _pt: tuple[int, int]) -> tuple[int, int]:
         self.env.bump("ClientToScreen")
-        return self.env.client_origin
+        x, y = self.env.client_origin
+        return x + _pt[0], y + _pt[1]
 
     def GetClientRect(self, _hwnd: int) -> tuple[int, int, int, int]:
         self.env.bump("GetClientRect")

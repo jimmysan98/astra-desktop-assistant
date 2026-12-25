@@ -51,7 +51,15 @@ static SPEAKING: AtomicU64 = AtomicU64::new(0);
 static ERROR: Mutex<String> = Mutex::new(String::new());
 static CAPTURE: Mutex<Option<Worker>> = Mutex::new(None);
 static PLAYBACK: Mutex<Option<(Worker, Sender<Write>)>> = Mutex::new(None);
-static SETTINGS: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
+#[derive(Clone)]
+struct CaptureSettings {
+    model: String,
+    wake: Option<String>,
+    microphone: String,
+    stream_id: Option<u64>,
+}
+static SETTINGS: Mutex<Option<CaptureSettings>> = Mutex::new(None);
+static ACTIVE_INPUT: Mutex<String> = Mutex::new(String::new());
 
 #[derive(Clone, Copy)]
 struct Block {
@@ -79,19 +87,51 @@ fn stop_worker(worker: Worker) {
     let Worker { handle, .. } = worker;
     let _ = handle.join();
 }
+#[derive(Clone, Copy)]
+enum AudioSource {
+    Capture(Option<u64>),
+    Playback,
+}
+
+impl AudioSource {
+    fn failure(self, message: &str) -> serde_json::Value {
+        let mut meta = json!({"type":"audio.error","message":message});
+        match self {
+            Self::Capture(id) => {
+                meta["source"] = json!("capture");
+                if let Some(id) = id {
+                    meta["stream_id"] = json!(id);
+                }
+            }
+            Self::Playback => meta["source"] = json!("playback"),
+        }
+        meta
+    }
+}
+
 fn launch(
-    name: &str,
-    work: impl FnOnce(Arc<AtomicBool>, Sender<()>) -> Result<()> + Send + 'static,
+    source: AudioSource,
+    work: impl FnOnce(Arc<AtomicBool>, &mut dyn FnMut()) -> Result<()> + Send + 'static,
 ) -> Result<Worker> {
     let stop = Arc::new(AtomicBool::new(false));
     let quit = stop.clone();
     let (tx, rx) = bounded(1);
     let handle = thread::Builder::new()
-        .name(name.into())
+        .name(
+            match source {
+                AudioSource::Capture(_) => "astra-vad",
+                AudioSource::Playback => "astra-output",
+            }
+            .into(),
+        )
         .spawn(move || {
-            let signal = tx.clone();
+            let mut started = false;
+            let mut signal = || {
+                started = true;
+                let _ = tx.send(());
+            };
             let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(quit, signal)))
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(quit, &mut signal)))
                     .unwrap_or_else(|_| {
                         Err(format!(
                             "{name_owned} worker failed",
@@ -100,7 +140,11 @@ fn launch(
                     });
             if let Err(message) = result {
                 *ERROR.lock() = message.clone();
-                ws_hub::event(json!({"type":"audio.error","message":message}), Vec::new());
+                // Capture startup failures are already returned synchronously.
+                // A queued error could otherwise disable the restored device.
+                if started || matches!(source, AudioSource::Playback) {
+                    ws_hub::event(source.failure(&message), Vec::new());
+                }
             }
             drop(tx);
         })
@@ -127,11 +171,87 @@ pub fn running() -> bool {
         .as_ref()
         .is_some_and(|w| !w.handle.is_finished())
 }
-pub fn configure(model: String, wake: Option<String>) -> Result<()> {
+pub fn audio_inputs() -> Result<(Vec<String>, String)> {
+    let host = cpal::default_host();
+    let default = host
+        .default_input_device()
+        .and_then(|d| d.name().ok())
+        .unwrap_or_default();
+    let mut names = Vec::new();
+    for device in host.input_devices().map_err(err)? {
+        if let Ok(name) = device.name() {
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    Ok((names, default))
+}
+
+fn input_device(name: &str) -> Result<(cpal::Device, cpal::SupportedStreamConfig)> {
+    let host = cpal::default_host();
+    let device = if name.is_empty() {
+        host.default_input_device()
+            .ok_or("В Windows нет микрофона по умолчанию.")?
+    } else {
+        // A disconnected explicit input must not silently become a different mic.
+        let mut devices = host
+            .input_devices()
+            .map_err(err)?
+            .filter(|d| d.name().ok().as_deref() == Some(name));
+        let selected = devices.next().ok_or("Выбранный микрофон не найден.")?;
+        if devices.next().is_some() {
+            return Err("Несколько микрофонов с таким именем. Уточните имя в Windows.".into());
+        }
+        selected
+    };
+    let config = device.default_input_config().map_err(err)?;
+    if !(16000..=192000).contains(&config.sample_rate().0) {
+        return Err("Неподдерживаемая частота микрофона.".into());
+    }
+    if !matches!(
+        config.sample_format(),
+        SampleFormat::F32 | SampleFormat::I16 | SampleFormat::I32 | SampleFormat::U16
+    ) {
+        return Err("Неподдерживаемый формат микрофона.".into());
+    }
+    Ok((device, config))
+}
+
+/// Validate the endpoint before stopping a working stream. No stream is opened.
+pub fn audio_input_info(name: &str) -> Result<(String, u32, u16)> {
+    let (device, config) = input_device(name)?;
+    Ok((
+        device.name().map_err(err)?,
+        config.sample_rate().0,
+        config.channels(),
+    ))
+}
+
+pub fn active_input() -> String {
     if running() {
+        ACTIVE_INPUT.lock().clone()
+    } else {
+        String::new()
+    }
+}
+
+pub fn configure(
+    model: String,
+    wake: Option<String>,
+    microphone: String,
+    stream_id: Option<u64>,
+) -> Result<()> {
+    let slot = CAPTURE.lock();
+    if slot.as_ref().is_some_and(|w| !w.handle.is_finished()) {
         return Err("Stop capture before changing models".into());
     }
-    *SETTINGS.lock() = Some((model, wake));
+    *SETTINGS.lock() = Some(CaptureSettings {
+        model,
+        wake,
+        microphone,
+        stream_id,
+    });
     Ok(())
 }
 pub fn start() -> Result<()> {
@@ -142,14 +262,16 @@ pub fn start() -> Result<()> {
     if let Some(old) = slot.take() {
         stop_worker(old);
     }
-    let Some((model, wake)) = SETTINGS.lock().clone() else {
+    let Some(settings) = SETTINGS.lock().clone() else {
         *ERROR.lock() = "Call configure_capture with a Silero ONNX file first".into();
         return Err(error());
     };
     ERROR.lock().clear();
-    *slot = Some(launch("astra-vad", move |stop, ready| {
-        capture(stop, ready, &model, wake.as_deref())
-    })?);
+    ACTIVE_INPUT.lock().clear();
+    *slot = Some(launch(
+        AudioSource::Capture(settings.stream_id),
+        move |stop, ready| capture(stop, ready, &settings),
+    )?);
     Ok(())
 }
 pub fn stop() {
@@ -157,6 +279,7 @@ pub fn stop() {
     if let Some(worker) = slot.take() {
         stop_worker(worker);
     }
+    ACTIVE_INPUT.lock().clear();
     ACTIVE.store(false, Release);
     LEVEL.store(0, Release);
     DUCK.store(false, Release);
@@ -220,6 +343,21 @@ struct Segmenter {
     last_voice: Option<Instant>,
 }
 impl Segmenter {
+    // Keep the VAD buffer authoritative. The Python decoder may use this
+    // aligned prefix speculatively. Missing chunks cannot change the final PCM.
+    fn pending_pcm(&self, sent: &mut usize) -> Vec<u8> {
+        let end = self.speech.len() / WINDOW * WINDOW;
+        if end <= *sent {
+            return Vec::new();
+        }
+        let mut bytes = Vec::with_capacity((end - *sent) * 2);
+        for sample in &self.speech[*sent..end] {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        *sent = end;
+        bytes
+    }
+
     fn activity(
         &self,
         voiced: bool,
@@ -336,12 +474,12 @@ where
 
 fn capture(
     stop: Arc<AtomicBool>,
-    ready: Sender<()>,
-    model: &str,
-    wake_path: Option<&str>,
+    ready: &mut dyn FnMut(),
+    settings: &CaptureSettings,
 ) -> Result<()> {
-    let mut vad = Silero::load(model)?;
-    let mut wake = if let Some(path) = wake_path {
+    let (device, supported) = input_device(&settings.microphone)?;
+    let mut vad = Silero::load(&settings.model)?;
+    let mut wake = if let Some(path) = settings.wake.as_deref() {
         let mut w = Rustpotter::new(&RustpotterConfig::default())?;
         w.add_wakeword_from_file("assistant", path)?;
         Some(w)
@@ -350,15 +488,8 @@ fn capture(
     };
     let mut wake_frame = Vec::new();
     let mut armed_until = Instant::now();
-    let device = cpal::default_host()
-        .default_input_device()
-        .ok_or("No default microphone")?;
-    let supported = device.default_input_config().map_err(err)?;
     let cfg = supported.config();
     let hz = cfg.sample_rate.0;
-    if !(16000..=192000).contains(&hz) {
-        return Err("Unsupported microphone rate".into());
-    }
     let (prod, mut cons) = HeapRb::<Block>::new(64).split();
     let failed = Arc::new(AtomicBool::new(false));
     let stream = match supported.sample_format() {
@@ -371,9 +502,13 @@ fn capture(
     let mut down = Downsample::default();
     let mut window = Vec::with_capacity(WINDOW);
     let mut segment = Segmenter::default();
+    let mut streamed = 0;
     let mut meter_at = Instant::now();
     stream.play().map_err(err)?;
-    let _ = ready.send(());
+    *ACTIVE_INPUT.lock() = device
+        .name()
+        .unwrap_or_else(|_| settings.microphone.clone());
+    ready();
     while !stop.load(Acquire) {
         if failed.load(Acquire) {
             return Err("Microphone disconnected or input overrun".into());
@@ -415,20 +550,37 @@ fn capture(
             let voiced = candidate && (epoch == 0 || rms > (reference * 0.35).max(0.018));
             let (started, level) = segment.activity(voiced, rms, Instant::now(), &mut meter_at);
             if started {
-                ws_hub::signal("speech.start");
-            }
-            if let Some(level) = level {
-                ws_hub::event(
-                    json!({"type":"mic.level","level":level,"speech":voiced}),
-                    Vec::new(),
-                );
+                if let Some(id) = settings.stream_id {
+                    ws_hub::event(json!({"type":"speech.start","stream_id":id}), Vec::new());
+                } else {
+                    ws_hub::signal("speech.start");
+                }
             }
             if voiced && epoch != 0 && cancel(epoch) {
                 ws_hub::event(json!({"type":"barge_in","epoch":epoch}), Vec::new());
             }
             ACTIVE.store(voiced, Relaxed);
-            if let Some((pcm, ms)) = segment.ingest(&window, voiced) {
-                if !ws_hub::event(json!({"type":"speech","vad_ms":ms}), pcm) {
+            let completed = segment.ingest(&window, voiced);
+            if let Some(level) = level {
+                let mut meta = json!({"type":"mic.level","level":level,"speech":voiced});
+                // This queue is internal to read_event(), never broadcast over
+                // WebSocket. Reuse meter events to avoid extra queue pressure.
+                let bytes = if let Some(id) = settings.stream_id {
+                    meta["stream_id"] = json!(id);
+                    meta["offset"] = json!(streamed * 2);
+                    segment.pending_pcm(&mut streamed)
+                } else {
+                    Vec::new()
+                };
+                ws_hub::event(meta, bytes);
+            }
+            if let Some((pcm, ms)) = completed {
+                streamed = 0;
+                let mut meta = json!({"type":"speech","vad_ms":ms});
+                if let Some(id) = settings.stream_id {
+                    meta["stream_id"] = json!(id);
+                }
+                if !ws_hub::event(meta, pcm) {
                     return Err("Voice event queue unavailable or full".into());
                 }
                 armed_until = Instant::now();
@@ -469,7 +621,9 @@ pub fn write(epoch: u64, pcm: Vec<i16>, rate: u32) -> Result<bool> {
                 stop_worker(worker);
             }
             let (tx, rx) = bounded(4);
-            let worker = launch("astra-output", move |stop, ready| play(stop, ready, rx))?;
+            let worker = launch(AudioSource::Playback, move |stop, ready| {
+                play(stop, ready, rx)
+            })?;
             *slot = Some((worker, tx));
         }
         let (worker, tx) = slot.as_ref().unwrap();
@@ -635,7 +789,7 @@ impl Converter {
         out
     }
 }
-fn play(stop: Arc<AtomicBool>, ready: Sender<()>, rx: Receiver<Write>) -> Result<()> {
+fn play(stop: Arc<AtomicBool>, ready: &mut dyn FnMut(), rx: Receiver<Write>) -> Result<()> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or("No default output")?;
@@ -656,7 +810,7 @@ fn play(stop: Arc<AtomicBool>, ready: Sender<()>, rx: Receiver<Write>) -> Result
         _ => return Err("Unsupported speaker format".into()),
     };
     stream.play().map_err(err)?;
-    let _ = ready.send(());
+    ready();
     let mut seq = 0u32;
     let mut converter = Converter::default();
     let mut flush = || {
@@ -700,6 +854,48 @@ fn play(stop: Arc<AtomicBool>, ready: Sender<()>, rx: Receiver<Write>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn output_failure_is_distinct_from_the_current_capture() {
+        assert_eq!(
+            AudioSource::Capture(Some(17)).failure("lost input"),
+            json!({"type":"audio.error","source":"capture","stream_id":17,"message":"lost input"})
+        );
+        assert_eq!(
+            AudioSource::Playback.failure("lost output"),
+            json!({"type":"audio.error","source":"playback","message":"lost output"})
+        );
+        assert!(AudioSource::Capture(None)
+            .failure("")
+            .get("stream_id")
+            .is_none());
+    }
+
+    #[test]
+    fn live_prefix_includes_preroll_without_duplicate_or_partial_frames() {
+        let mut s = Segmenter::default();
+        let mut sent = 0;
+        for _ in 0..12 {
+            s.ingest(&[0.02; WINDOW], false);
+        }
+        assert!(s.pending_pcm(&mut sent).is_empty());
+        s.ingest(&[0.3; WINDOW], true);
+        let mut prefix = s.pending_pcm(&mut sent);
+        assert_eq!(prefix.len() % (2 * WINDOW), 0);
+        assert!(s.pending_pcm(&mut sent).is_empty());
+        for _ in 0..7 {
+            s.ingest(&[0.4; WINDOW], true);
+        }
+        let extra = s.pending_pcm(&mut sent);
+        assert_eq!(extra.len(), 14 * WINDOW);
+        prefix.extend(extra);
+        let final_pcm = loop {
+            if let Some((pcm, _)) = s.ingest(&[0.; WINDOW], false) {
+                break pcm;
+            }
+        };
+        assert!(final_pcm.starts_with(&prefix));
+        assert!(s.pending_pcm(&mut sent).is_empty());
+    }
     #[test]
     fn avatar_meter_does_not_delay_voice_takeover() {
         let mut s = Segmenter::default();

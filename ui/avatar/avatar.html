@@ -50,7 +50,13 @@
     </div>
   </div>
 
-  <div id="avatar-pc" role="group" aria-label="Управление ПК через Астру" hidden>
+  <button id="restore-commands" type="button" title="Вернуть панель · Ctrl+Alt+A" aria-label="Вернуть панель команд" hidden>
+    <img src="../assets/command-star.svg" width="24" height="24" alt="" draggable="false">
+  </button>
+
+  <!-- Compatibility for hosts without a separate focusable command window. -->
+  <div id="avatar-pc" role="group" aria-label="Управление ПК через Астру" hidden></div>
+  <template id="embedded-controls">
     <button id="avatar-pc-open" type="button" aria-label="Открыть управление ПК в чате">
       <img alt="" src="../assets/astra-v2.png" width="26" height="26">
       <span>Управление ПК</span>
@@ -72,6 +78,10 @@
     <button id="avatar-pc-hide" type="button" title="Свернуть панель" aria-label="Свернуть панель">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 5l6 6M11 5l-6 6"/></svg>
     </button>
+  </template>
+
+  <div id="avatar-caption" role="status" aria-live="polite" aria-atomic="true" hidden>
+    <div><span></span></div>
   </div>
 
   <!-- The native host is taller than a docked character. Keep actions legible there. -->

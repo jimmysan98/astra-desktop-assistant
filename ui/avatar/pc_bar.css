@@ -1,5 +1,10 @@
 /* A native viewport overrides these defaults when the overlay attaches. */
-#app-container { top: min(56px, 24vh); height: calc(100% - min(56px, 24vh)); }
+#app-container {
+  top: min(56px, 24vh);
+  height: calc(100% - min(56px, 24vh));
+  transform-origin: 50% 100%;
+  scale: var(--speech-fit, 1);
+}
 #avatar-pc {
   position: absolute;
   left: 0;
@@ -17,6 +22,21 @@
   box-shadow: 0 2px 5px #070b1d38, inset 0 1px 0 #ffffff0b;
 }
 #avatar-pc[hidden], body:has(#avatar-menu:not([hidden])) #avatar-pc { display: none; }
+#restore-commands {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 11;
+  width: 38px;
+  height: 38px;
+  padding: 6px;
+  border: 1px solid #648693;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #293d50, #171b27);
+  cursor: pointer;
+}
+#restore-commands:hover, #restore-commands:focus-visible { outline: 2px solid #7debe1; }
+#restore-commands[hidden], body:has(#avatar-menu:not([hidden])) #restore-commands { display: none; }
 #avatar-pc button {
   display: flex;
   justify-content: center;
@@ -78,3 +98,30 @@
   gap: 0 6px; padding: 2px 3px 2px 1px;
 }
 #avatar-pc[data-narrow="true"] #avatar-pc-open span { font-size: 11.5px; text-align: center; }
+
+#avatar-caption {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 10;
+  pointer-events: none;
+  user-select: none;
+  width: max-content;
+  max-width: min(312px, calc(100vw - 16px));
+  padding: 7px 12px;
+  border-radius: 15px;
+  border: 1px solid #7385ac99;
+  color: #f4f7ff;
+  background: linear-gradient(120deg, #1a2642f7, #11192df7);
+  box-shadow: 0 3px 9px #050c2338, inset 0 1px #ffffff0c;
+  font: 500 14px/18px "Segoe UI", var(--font-family);
+  text-align: center;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+#avatar-caption[hidden], body:has(#avatar-menu:not([hidden])) #avatar-caption { display: none; }
+#avatar-caption div { max-height: 72px; overflow: hidden; }
+#avatar-caption span { display: block; }
+@media (max-width: 268px) {
+  #avatar-caption { font-size: 13px; padding-inline: 8px; }
+}

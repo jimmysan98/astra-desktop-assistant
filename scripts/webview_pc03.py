@@ -178,14 +178,14 @@ def main(folder: Path) -> None:
     # только для заранее помеченного одноразового токена этапа 1 (при закрытии через штатный decide(null)).
     orig_pc_resolve = rt.services.pc.resolve
 
-    def bridged_pc_resolve(token, index):
+    def bridged_pc_resolve(token, index, independent=False):
         with state["lock"]:
             state["resolve_calls"].append({"token": token, "index": index})
             if state["bridge_approve_once"] == token and index is None:
                 state["bridge_approve_once"] = None
                 state["bridge_approve_calls"] += 1
                 index = 0
-        return orig_pc_resolve(token, index)
+        return orig_pc_resolve(token, index, independent)
 
     rt.services.pc.resolve = bridged_pc_resolve
 
