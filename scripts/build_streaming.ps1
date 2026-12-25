@@ -8,7 +8,8 @@
 param(
     [string]$PythonExe,
     [switch]$Standalone,
-    [switch]$TestMode
+    [switch]$TestMode,
+    [switch]$SyncPrebuilt
 )
 
 $ErrorActionPreference = 'Stop'
@@ -80,8 +81,22 @@ try {
     if (Test-Path -LiteralPath $Backup) { Remove-Item -LiteralPath $Backup }
     Write-Host "Verified astra_core API v1, SHA256 $Hash"
 
+    if ($SyncPrebuilt) {
+        $Prebuilt = Join-Path $ProjectRoot 'core\astra_core.pyd'
+        $PrebuiltTmp = Join-Path $Stage 'prebuilt.pyd'
+        Copy-Item -LiteralPath $Pyd -Destination $PrebuiltTmp -Force
+        if (Test-Path -LiteralPath $Prebuilt) {
+            [IO.File]::Replace($PrebuiltTmp, $Prebuilt, $Backup)
+            if (Test-Path -LiteralPath $Backup) { Remove-Item -LiteralPath $Backup }
+        } else {
+            [IO.File]::Move($PrebuiltTmp, $Prebuilt)
+        }
+        Assert-AstraModule -Path $Prebuilt -ExpectedHash $Hash
+        Write-Host "Synced prebuilt core\astra_core.pyd, SHA256 $Hash"
+    }
+
     if ($Standalone) {
-        & $PythonExe -m PyInstaller --distpath $Dist --workpath 'build\streaming' AstraStandalone.spec
+        & $PythonExe -m PyInstaller --noconfirm --distpath $Dist --workpath 'build\streaming' AstraStandalone.spec
         if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
     }
     if ($TestMode) {

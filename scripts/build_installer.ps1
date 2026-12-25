@@ -9,8 +9,9 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "1.5.0",
-    [switch]$SkipBuild
+    [string]$Version = "1.6.0",
+    [switch]$SkipBuild,
+    [switch]$LiveCheck
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,16 +20,23 @@ $BundleDir = Join-Path $Root "dist\streaming\AstraStandalone"
 $IssFile = Join-Path $Root "scripts\astra_setup.iss"
 $OutExe = Join-Path $Root "dist\installer\AstraSetup.exe"
 
+$Py = Join-Path $Root ".venv\Scripts\python.exe"
+if (-not (Test-Path $Py)) { throw "Missing .venv\Scripts\python.exe" }
+
 if (-not $SkipBuild) {
-    $Py = Join-Path $Root ".venv\Scripts\python.exe"
-    if (-not (Test-Path $Py)) { throw "Missing .venv\Scripts\python.exe" }
-    & (Join-Path $PSScriptRoot "build_streaming.ps1") -PythonExe $Py -Standalone -TestMode
+    & (Join-Path $PSScriptRoot "build_streaming.ps1") -PythonExe $Py -Standalone -TestMode -SyncPrebuilt
     if ($LASTEXITCODE -ne 0) { throw "Standalone build failed with exit code $LASTEXITCODE" }
 }
 
 if (-not (Test-Path (Join-Path $BundleDir "AstraStandalone.exe"))) {
     throw "Missing standalone bundle at $BundleDir"
 }
+
+Write-Host "==> Verifying standalone bundle integrity" -ForegroundColor Cyan
+$CheckArgs = @("-X", "utf8", (Join-Path $PSScriptRoot "check_pc_bundle.py"), $BundleDir)
+if ($LiveCheck) { $CheckArgs += "--live" }
+& $Py @CheckArgs
+if ($LASTEXITCODE -ne 0) { throw "Bundle verification failed with exit code $LASTEXITCODE" }
 
 $IsccCandidates = @(
     (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),

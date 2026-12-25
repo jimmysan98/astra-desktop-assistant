@@ -228,7 +228,7 @@ Step "Зависимости Python (первый раз 5-15 минут, ~2 Г�
 $null = Invoke-Logged $VenvPy @("-m", "pip", "install", "--upgrade", "pip", "wheel", "--disable-pip-version-check")
 $code = Invoke-Logged $VenvPy @("-m", "pip", "install", "-r", (Join-Path $Root "requirements-streaming.txt"), "--disable-pip-version-check")
 if ($code -ne 0) { Fail "pip не смог установить зависимости. Проверьте интернет и запустите установщик снова." }
-$code = Invoke-Logged $VenvPy @("-c", "import webview, aiohttp, PIL, psutil, sounddevice, vosk, win32gui, cffi, torch, onnxruntime")
+$code = Invoke-Logged $VenvPy @("-c", "import webview, aiohttp, PIL, psutil, sounddevice, vosk, win32gui, win32crypt, cffi, torch, onnxruntime, comtypes, bottle, numpy, pypdf, defusedxml, winrt.windows.media.ocr")
 if ($code -ne 0) { Fail "Зависимости установлены, но не импортируются." }
 Ok "зависимости установлены"
 
@@ -267,9 +267,20 @@ if ($SkipModels) {
     }
 }
 
-Step "Нативное ядро astra_core"
-if (Test-Path (Join-Path $Root "core\astra_core.pyd")) { Ok "предсобранное ядро на месте" }
-else { Warn "core\astra_core.pyd не найден, Astra запустится в совместимом режиме без ядра" }
+Step "Нативное ядро astra_core и локальное зрение"
+$corePyd = Join-Path $Root "core\astra_core.pyd"
+if (Test-Path $corePyd) {
+    $coreCode = Invoke-Logged $VenvPy @("-I", "-B", "-c", "import pathlib, sys; p = pathlib.Path(sys.argv[1]).resolve(); sys.path.insert(0, str(p.parent)); import astra_core; assert getattr(astra_core, 'API_VERSION', None) == 1", $corePyd)
+    if ($coreCode -eq 0) { Ok "предсобранное ядро astra_core API v1 на месте" }
+    else { Warn "core\astra_core.pyd не загрузился (код $coreCode), Astra запустится в совместимом режиме" }
+} else {
+    Warn "core\astra_core.pyd не найден, Astra запустится в совместимом режиме без ядра"
+}
+if (Test-Path (Join-Path $Root "resources\vision\object_detection_nanodet_2022nov.onnx")) {
+    Ok "локальная модель зрения NanoDet на месте"
+} else {
+    Warn "resources\vision\object_detection_nanodet_2022nov.onnx не найден — локальное распознавание объектов будет недоступно"
+}
 
 Step "Самопроверка"
 $env:ASTRA_NO_VENV_REEXEC = "1"
@@ -280,7 +291,8 @@ if ($checkCode -eq 0) { Ok "всё на месте" } else { Warn "самопр�
 
 if (-not $NoShortcut) {
     Step "Ярлыки"
-    $icon = Join-Path $Root "ui\assets\astra.ico"
+    $icon = Join-Path $Root "resources\icons\astra-v2.ico"
+    if (-not (Test-Path $icon)) { $icon = Join-Path $Root "ui\assets\astra.ico" }
     $desktop = [Environment]::GetFolderPath("Desktop")
     New-Shortcut (Join-Path $desktop "Astra Assistant.lnk") $icon
     $startMenu = Join-Path ([Environment]::GetFolderPath("Programs")) "Astra Assistant.lnk"
@@ -293,6 +305,7 @@ Write-Host ""
 Write-Host "====================================================================" -ForegroundColor Green
 Write-Host " Готово! Запускайте Astra ярлыком «Astra Assistant» или run.bat" -ForegroundColor Green
 Write-Host " Без интернета: AstraOffline.bat" -ForegroundColor Green
+Write-Host " Включите микрофон на панели для голосовых команд; Esc — остановка." -ForegroundColor Green
 Write-Host " Ключи облачных сервисов вводятся в настройках приложения" -ForegroundColor Green
 Write-Host " и хранятся только у вас (Windows DPAPI)." -ForegroundColor Green
 Write-Host "====================================================================" -ForegroundColor Green

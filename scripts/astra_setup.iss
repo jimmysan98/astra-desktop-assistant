@@ -2,7 +2,7 @@
 ; Compiles a self-contained AstraSetup.exe from dist\streaming\AstraStandalone.
 
 #ifndef AppVersion
-  #define AppVersion "1.5.0"
+  #define AppVersion "1.6.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\streaming\AstraStandalone"
@@ -41,6 +41,9 @@ WizardStyle=modern
 DisableWelcomePage=no
 CloseApplications=yes
 RestartApplications=no
+VersionInfoVersion={#AppVersion}.0
+VersionInfoProductName=Astra Desktop Assistant
+VersionInfoDescription=Astra Desktop Assistant Installer
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
@@ -50,10 +53,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-; Full standalone PyInstaller bundle (Python 3.13, dependencies, astra_core, UI, Kujira 2.5D, voices, Silero TTS/VAD, Vosk)
+; Full standalone PyInstaller bundle (Python 3.13, dependencies, astra_core, UI, Kujira 2.5D, NanoDet vision, voices, Silero TTS/VAD, Vosk)
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Bundled 3D VRM avatar (placed into _internal\ui\avatar\assets\models for frozen PROJECT_ROOT)
-Source: "{#RepoRoot}\ui\avatar\assets\models\White_Haired_Girl.vrm"; DestDir: "{app}\_internal\ui\avatar\assets\models"; Flags: ignoreversion
+Source: "{#RepoRoot}\ui\avatar\assets\models\White_Haired_Girl.vrm"; DestDir: "{app}\_internal\ui\avatar\assets\models"; Flags: ignoreversion skipifsourcedoesntexist
 ; Offline mode launcher and user guides
 Source: "{#RepoRoot}\scripts\AstraStandaloneOffline.bat"; DestDir: "{app}"; DestName: "AstraOffline.bat"; Flags: ignoreversion
 Source: "{#RepoRoot}\docs\OFFLINE.md"; DestDir: "{app}\docs"; Flags: ignoreversion
@@ -90,6 +93,14 @@ begin
   Result := '';
   { Gracefully stop any running AstraStandalone.exe before overwriting files }
   Exec('taskkill.exe', '/IM AstraStandalone.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Exec('taskkill.exe', '/IM AstraStandalone.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := True;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
