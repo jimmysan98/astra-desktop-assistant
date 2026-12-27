@@ -35,7 +35,7 @@
 
 - **Live Desktop Character Overlay** — interactive 2.5D **Kujira** (walking, taskbar & window seating, poses, gestures) and 3D VRM **White_Haired_Girl** with real-time Web Audio FFT lip-sync, gaze tracking, and custom `.vrm` / portrait import.
 - **Hands-Free Voice & Natural PC Control** — launch apps, open websites & YouTube, control windows, edit Notepad with readback verification, draft/send chat messages, and run multi-step AI desktop tasks without manually selecting a window.
-- **Local-First Speech & Vision** — offline Russian ASR (**Vosk** + **Silero VAD**), offline neural TTS (**Silero TTS v5.6**), and local screen analysis (**Windows OCR** + **NanoDet**). Optional cloud API keys (DeepSeek, Fish Audio, ElevenLabs, Brave Search) are encrypted locally with **Windows DPAPI**.
+- **Local-First Speech & Vision** — offline Russian ASR (**Vosk** + **Silero VAD**), offline neural TTS (**Silero TTS v5.6**), and local screen analysis (**Windows OCR** + **NanoDet**). Works with multiple AI providers (**OpenAI**, **Anthropic**, **Google Gemini**, **DeepSeek**, **Qwen**, **xAI**, **OpenRouter**) plus **Fish Audio**, **ElevenLabs**, and **Brave Search**; all keys are encrypted locally with **Windows DPAPI**.
 - **Native Rust Core (`astra_core`)** — low-latency **WASAPI** audio capture, global hotkeys (`Ctrl+Alt+A`, `Alt+Z`), native Windows tray integration, and real-time **CPU / RAM / GPU** hardware telemetry.
 
 ---
@@ -165,7 +165,7 @@ Ordinary questions in chat or on the bar answer with text and voice without laun
 - **10-minute screen mode:** `+ → Режим экрана на 10 минут` captures a fresh frame on each question without background recording. Stop anytime via **«Выключить»** or *«Астра, выключи режим экрана»*.
 - **Files & images:** drag-and-drop images, PDF, DOCX, CSV, or code files into chat, or paste screenshots with `Ctrl+V`.
 
-By default, screen inspection runs **locally** using Windows OCR and [NanoDet](resources/vision/README.md) (80 object classes). For rich visual understanding, configure an image-capable model (such as [DeepSeek Flash](https://api-docs.deepseek.com/guides/vision/)) and explicitly opt in to screen image sharing in the `+` menu. See [SOURCE_SETUP.md](SOURCE_SETUP.md#файлы-и-снимки-в-чате).
+By default, screen inspection runs **locally** using Windows OCR and [NanoDet](resources/vision/README.md) (80 object classes). For rich visual understanding, connect any supported image-capable AI provider (**OpenAI**, **Anthropic**, **Google Gemini**, **DeepSeek Flash**, **Qwen**, **xAI**, or **OpenRouter**) and explicitly opt in to screen image sharing in the `+` menu. See [SOURCE_SETUP.md](SOURCE_SETUP.md#файлы-и-снимки-в-чате).
 
 ### Voice & Microphone
 
@@ -230,7 +230,7 @@ node --test tests\test_notepad_voice_ui.mjs tests\test_voice_review_ui.mjs
 
 ### Privacy & Local Storage
 
-Cloud provider keys (DeepSeek, Fish Audio, ElevenLabs, Brave Search) are never committed to the repository. Each user enters their own keys in app settings, encrypted locally via **Windows DPAPI**. Settings, chats, and memory live under `%USERPROFILE%\.astra_assistant`.
+Astra works with **OpenAI**, **Anthropic**, **Google Gemini**, **DeepSeek**, **Qwen**, **xAI**, and **OpenRouter** (as well as **Fish Audio**, **ElevenLabs**, and **Brave Search**). No API keys are ever committed to the repository. Each user enters their own keys in app settings, encrypted locally via **Windows DPAPI**. Settings, chats, and memory live under `%USERPROFILE%\.astra_assistant`.
 
 ### Additional Docs
 
