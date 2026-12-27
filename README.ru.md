@@ -51,41 +51,47 @@
 
 ## Интерфейс и скриншоты
 
-<table>
-  <tr>
-    <td width="38%" align="center" valign="top">
-      <img src="docs/screenshots/avatar-kujira-bar.png" alt="Аватар Kujira и плавающая панель команд" width="100%" />
-      <br/><sub><b>Плавающий аватар Kujira 2.5D</b> — компактная командная панель и субтитры озвучки поверх рабочего стола</sub>
-    </td>
-    <td width="62%" align="center" valign="top">
-      <img src="docs/screenshots/command-bar-modes.png" alt="Режимы управления ПК в панели команд" width="100%" />
-      <br/><sub><b>Командная панель</b> — мгновенное переключение режимов «Сразу», «В фоне» и «С проверкой», настройка «Только по имени» и сброс доступа ИИ</sub>
-      <br/><br/>
-      <img src="docs/screenshots/dashboard-desktop.png" alt="Виджеты рабочего стола" width="100%" />
-      <br/><sub><b>Рабочий стол</b> — телеметрия CPU/RAM/GPU от Rust Core, погода, задачи, календарь, заметки с экспортом в Obsidian (.md) и медиаплеер</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2">
-      <table>
-        <tr>
-          <td width="33%" align="center" valign="top">
-            <img src="docs/screenshots/dashboard-character.png" alt="Студия персонажа" width="100%" />
-            <br/><sub><b>Персонаж</b> — Kujira 2.5D и 3D VRM, эмоции, позы на панели задач и масштаб</sub>
-          </td>
-          <td width="33%" align="center" valign="top">
-            <img src="docs/screenshots/dashboard-commands.png" alt="Редактор голосовых команд" width="100%" />
-            <br/><sub><b>Команды</b> — собственные голосовые триггеры для программ, сайтов, Steam и озвучки</sub>
-          </td>
-          <td width="33%" align="center" valign="top">
-            <img src="docs/screenshots/dashboard-voice.png" alt="Студия голосов и микрофона" width="100%" />
-            <br/><sub><b>Голоса и микрофон</b> — локальные голоса Silero v5.6, Fish Audio, ElevenLabs и выбор входа WASAPI</sub>
-          </td>
-        </tr>
-      </table>
-    </td>
-  </tr>
-</table>
+### Плавающий аватар Kujira 2.5D и командная панель
+
+Интерактивный персонаж поверх рабочего стола с субтитрами озвучки, компактной панелью команд и мгновенным переключением режимов (**Сразу / В фоне / С проверкой**):
+
+<p align="center">
+  <img src="docs/screenshots/avatar-kujira-bar.png" alt="Аватар Kujira и плавающая панель команд" width="300" />
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/command-bar-modes.png" alt="Режимы управления ПК в панели команд" width="520" />
+</p>
+
+### Рабочий стол и телеметрия Rust Core
+
+Показатели **CPU / RAM / GPU** в реальном времени от `astra_core`, погода, задачи, календарь, заметки с экспортом в **Obsidian (`.md`)** и пульт медиаплеера:
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-desktop.png" alt="Виджеты рабочего стола" width="100%" />
+</p>
+
+### Студия персонажа (2.5D и 3D VRM)
+
+Переключение между **Kujira 2.5D** и **White_Haired_Girl 3D VRM**, загрузка собственных `.vrm` или портретов, эмоции, жесты, позы на панели задач и масштаб:
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-character.png" alt="Студия персонажа" width="100%" />
+</p>
+
+### Редактор голосовых команд
+
+Собственные голосовые триггеры для запуска программ, сайтов, игр Steam и произнесения фраз:
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-commands.png" alt="Редактор голосовых команд" width="100%" />
+</p>
+
+### Студия голосов и микрофона
+
+5 офлайн-голосов **Silero TTS v5.6**, подключение **Fish Audio** и **ElevenLabs**, а также выбор микрофона **WASAPI**:
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-voice.png" alt="Студия голосов и микрофона" width="100%" />
+</p>
 
 ---
 

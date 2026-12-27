@@ -52,41 +52,47 @@
 
 ## Screenshots
 
-<table>
-  <tr>
-    <td width="38%" align="center" valign="top">
-      <img src="docs/screenshots/avatar-kujira-bar.png" alt="Kujira 2.5D Avatar and Floating Command Bar" width="100%" />
-      <br/><sub><b>Floating Kujira 2.5D Avatar</b> — compact command bar and live speech captions right over your desktop</sub>
-    </td>
-    <td width="62%" align="center" valign="top">
-      <img src="docs/screenshots/command-bar-modes.png" alt="Command Bar Execution Modes" width="100%" />
-      <br/><sub><b>Floating Command Bar</b> — instant switching between Direct, Background, and Reviewed modes, wake-word toggle, and AI access controls</sub>
-      <br/><br/>
-      <img src="docs/screenshots/dashboard-desktop.png" alt="Desktop Widgets Dashboard" width="100%" />
-      <br/><sub><b>Desktop Widgets</b> — live Rust Core CPU/RAM/GPU telemetry, weather, tasks, calendar, Obsidian (.md) notes, and media controls</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2">
-      <table>
-        <tr>
-          <td width="33%" align="center" valign="top">
-            <img src="docs/screenshots/dashboard-character.png" alt="Character Studio" width="100%" />
-            <br/><sub><b>Character Studio</b> — Kujira 2.5D &amp; 3D VRM selector, emotions, taskbar poses, and scale</sub>
-          </td>
-          <td width="33%" align="center" valign="top">
-            <img src="docs/screenshots/dashboard-commands.png" alt="Voice Commands Editor" width="100%" />
-            <br/><sub><b>Voice Commands</b> — custom voice triggers for apps, websites, Steam games, and announcements</sub>
-          </td>
-          <td width="33%" align="center" valign="top">
-            <img src="docs/screenshots/dashboard-voice.png" alt="Voice Studio and WASAPI Microphone" width="100%" />
-            <br/><sub><b>Voice &amp; Microphone Studio</b> — offline Silero v5.6 voices, Fish Audio, ElevenLabs, and WASAPI device meter</sub>
-          </td>
-        </tr>
-      </table>
-    </td>
-  </tr>
-</table>
+### Floating Kujira 2.5D Avatar & Command Bar
+
+Interactive 2.5D desktop character with live speech captions, compact command bar, and instant mode switching (**Direct / Background / Reviewed**):
+
+<p align="center">
+  <img src="docs/screenshots/avatar-kujira-bar.png" alt="Kujira 2.5D Avatar and Floating Command Bar" width="300" />
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/command-bar-modes.png" alt="Command Bar Execution Modes" width="520" />
+</p>
+
+### Desktop Widgets & Live Rust Core Telemetry
+
+Real-time **CPU / RAM / GPU** monitoring from `astra_core`, weather, tasks, calendar, sticky notes with **Obsidian (`.md`)** export, and Windows media controls:
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-desktop.png" alt="Desktop Widgets Dashboard" width="100%" />
+</p>
+
+### Character Studio (2.5D & 3D VRM)
+
+Switch between **Kujira 2.5D** and **White_Haired_Girl 3D VRM**, import custom `.vrm` models or portraits, trigger emotions/gestures, and configure desktop poses & scale:
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-character.png" alt="Character Studio" width="100%" />
+</p>
+
+### Custom Voice Commands
+
+Create personal voice triggers for Windows apps, websites, Steam games, and custom spoken responses:
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-commands.png" alt="Voice Commands Editor" width="100%" />
+</p>
+
+### Voice & Microphone Studio
+
+5 offline Russian **Silero TTS v5.6** voices, optional **Fish Audio** & **ElevenLabs** integration, and native **WASAPI** microphone selection:
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-voice.png" alt="Voice Studio and WASAPI Microphone" width="100%" />
+</p>
 
 ---
 
