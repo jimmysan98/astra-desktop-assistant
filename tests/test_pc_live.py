@@ -197,6 +197,13 @@ def test_one_permission_binds_only_named_apps_and_persists_per_model(live, monke
     live.driver.rows.append(dict(id=33, app="private.exe", title="Личное"))
 
     def approve(msg):
+        if msg.get("automation"):
+            assert live.svc.pc_cloud and not live.driver.events and not live.calls
+            assert len(msg["automation"]["additional"]) == 1
+            assert "notepad" in msg["automation"]["additional"][0].lower()
+            assert "Личное" not in str(msg)
+            assert live.api.start_pc_task(msg["token"], [0, 1])
+            return "wait"
         assert msg["fixedTarget"] and msg["rememberModel"] and len(msg["windows"]) == 1
         assert not live.api.start_pc_task(msg["token"], [0, 1])
         assert "Личное" not in str(msg) and "msedge.exe" in msg["description"]
@@ -219,7 +226,7 @@ def test_one_permission_binds_only_named_apps_and_persists_per_model(live, monke
         assert "Личное" not in str(args)
         assert [w["app"] for w in args["windows"]] == ["msedge.exe", "notepad.exe"]
     assert asyncio.run(live.send("Что видишь в окне?")) == "Читаю"
-    live.decide.assert_called_once()
+    assert live.decide.call_count == 2
     restored = AssistantServices(live.svc.root)
     assert restored.pc_cloud and restored.pc_mode == "direct"
     restored.save(profile=dict(restored.profile, model="other"))

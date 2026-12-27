@@ -28,8 +28,10 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 const RATE: usize = 16000;
-const PRE: usize = RATE * 3 / 10;
 const WINDOW: usize = 512;
+const PRE: usize = WINDOW * 10;
+const PRE_INTERRUPT: usize = WINDOW * 8;
+const REF_WINDOWS: usize = 10;
 const DEFAULT_PAUSE_MS: u32 = 1200;
 const WINDOW_MS: u32 = (WINDOW * 1000 / RATE) as u32;
 static END_WINDOWS: AtomicU32 = AtomicU32::new(DEFAULT_PAUSE_MS.div_ceil(WINDOW_MS));
@@ -46,6 +48,14 @@ static LEVEL: AtomicU32 = AtomicU32::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static OUTPUT_RMS: AtomicU32 = AtomicU32::new(0);
 static DUCK: AtomicBool = AtomicBool::new(false);
+static WAKE_ONLY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_wake_only(enabled: bool) {
+    WAKE_ONLY.store(enabled, Release);
+    if enabled {
+        DUCK.store(false, Release);
+    }
+}
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static SPEAKING: AtomicU64 = AtomicU64::new(0);
 static ERROR: Mutex<String> = Mutex::new(String::new());
@@ -335,6 +345,61 @@ impl Silero {
     }
 }
 
+/// Hold the recent speaker peak over short pauses, device latency and ducking.
+/// Only an independent speech onset can cut off a playing reply. In name
+/// mode recognition decides whether to interrupt, never the VAD alone.
+#[derive(Default)]
+struct PlaybackGate {
+    recent: [f32; REF_WINDOWS],
+    next: usize,
+}
+
+impl PlaybackGate {
+    fn observe(
+        &mut self,
+        reference: f32,
+        playing: bool,
+        rms: f32,
+        candidate: bool,
+        speaking: bool,
+        wake_only: bool,
+    ) -> (bool, bool, bool) {
+        self.recent[self.next] = if playing { reference } else { 0. };
+        self.next = (self.next + 1) % REF_WINDOWS;
+        let peak = self.recent.iter().copied().fold(0.0f32, f32::max);
+        let playback = playing || peak > 0.0025;
+        let voiced = candidate && (speaking || !playback || rms > (peak * 0.35).max(0.012));
+        let duck = candidate && playing && !wake_only;
+        // Synthesis can start after speech onset. Cancel that late playback
+        // as soon as speech is detected, still respecting wake-only mode.
+        (voiced, duck, voiced && duck)
+    }
+}
+
+/// Condition only the Silero input. The echo gate, meter and recognizer must
+/// keep the measured level and original samples. Limit gain on quiet speech
+/// and drop it immediately on a loud consonant.
+#[derive(Default)]
+struct VadLevel {
+    peak: f32,
+}
+
+impl VadLevel {
+    fn prepare(&mut self, raw: &[f32], out: &mut [f32; WINDOW]) {
+        let peak = raw.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        self.peak = peak.max(self.peak * 0.90);
+        // A hard gain step modulates a steady noise floor into false speech.
+        // Use the instantaneous peak for the fade, so residual playback does
+        // not keep amplifying the quiet tail after the speaker falls silent.
+        let t = ((peak * 32768.0 - 64.0) / 192.0).clamp(0.0, 1.0);
+        let limit = (1600.0 / (32768.0 * self.peak).max(1.0)).clamp(1.0, 4.0);
+        let gain = 1.0 + (limit - 1.0) * t * t * (3.0 - 2.0 * t);
+        for (dst, src) in out.iter_mut().zip(raw) {
+            *dst = src * gain;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Segmenter {
     pre: VecDeque<i16>,
@@ -343,6 +408,11 @@ struct Segmenter {
     last_voice: Option<Instant>,
 }
 impl Segmenter {
+    fn trim_echo(&mut self) {
+        let excess = self.pre.len().saturating_sub(PRE_INTERRUPT);
+        self.pre.drain(..excess);
+    }
+
     // Keep the VAD buffer authoritative. The Python decoder may use this
     // aligned prefix speculatively. Missing chunks cannot change the final PCM.
     fn pending_pcm(&self, sent: &mut usize) -> Vec<u8> {
@@ -502,6 +572,9 @@ fn capture(
     let mut down = Downsample::default();
     let mut window = Vec::with_capacity(WINDOW);
     let mut segment = Segmenter::default();
+    let mut gate = PlaybackGate::default();
+    let mut vad_level = VadLevel::default();
+    let mut vad_window = [0f32; WINDOW];
     let mut streamed = 0;
     let mut meter_at = Instant::now();
     stream.play().map_err(err)?;
@@ -535,7 +608,8 @@ fn capture(
             }
             let rms = (window.iter().map(|x| x * x).sum::<f32>() / WINDOW as f32).sqrt();
             LEVEL.store(rms.to_bits(), Relaxed);
-            let p = vad.score(&window)?;
+            vad_level.prepare(&window, &mut vad_window);
+            let p = vad.score(&vad_window)?;
             let epoch = SPEAKING.load(Acquire);
             let reference = f32::from_bits(OUTPUT_RMS.load(Relaxed));
             let armed =
@@ -546,18 +620,33 @@ fn capture(
                 } else {
                     0.35
                 };
-            DUCK.store(candidate && epoch != 0, Release);
-            let voiced = candidate && (epoch == 0 || rms > (reference * 0.35).max(0.018));
+            let (voiced, duck, interrupt) = gate.observe(
+                reference,
+                epoch != 0,
+                rms,
+                candidate,
+                !segment.speech.is_empty(),
+                WAKE_ONLY.load(Acquire),
+            );
+            DUCK.store(duck, Release);
             let (started, level) = segment.activity(voiced, rms, Instant::now(), &mut meter_at);
             if started {
+                if epoch != 0 {
+                    segment.trim_echo();
+                }
                 if let Some(id) = settings.stream_id {
                     ws_hub::event(json!({"type":"speech.start","stream_id":id}), Vec::new());
                 } else {
                     ws_hub::signal("speech.start");
                 }
             }
-            if voiced && epoch != 0 && cancel(epoch) {
-                ws_hub::event(json!({"type":"barge_in","epoch":epoch}), Vec::new());
+            if interrupt && cancel(epoch) {
+                gate = PlaybackGate::default();
+                let mut meta = json!({"type":"barge_in","epoch":epoch});
+                if let Some(id) = settings.stream_id {
+                    meta["stream_id"] = json!(id);
+                }
+                ws_hub::event(meta, Vec::new());
             }
             ACTIVE.store(voiced, Relaxed);
             let completed = segment.ingest(&window, voiced);
@@ -592,6 +681,7 @@ fn capture(
 }
 
 pub fn begin() -> u64 {
+    DUCK.store(false, Release);
     EPOCH.fetch_add(1, AcqRel) + 1
 }
 pub fn cancel(epoch: u64) -> bool {
@@ -600,6 +690,7 @@ pub fn cancel(epoch: u64) -> bool {
         .is_ok();
     if ok {
         SPEAKING.store(0, Release);
+        DUCK.store(false, Release);
     }
     ok
 }
@@ -921,7 +1012,7 @@ mod tests {
         for _ in 0..20 {
             s.ingest(&[0.1; WINDOW], false);
         }
-        assert_eq!(s.pre.len(), 4800);
+        assert_eq!(s.pre.len(), PRE);
         s.ingest(&[0.4; WINDOW], true);
         for _ in 1..windows {
             assert!(s.ingest(&[0.; WINDOW], false).is_none());
@@ -931,7 +1022,98 @@ mod tests {
             assert!(s.ingest(&[0.; WINDOW], false).is_none());
         }
         let (data, _) = s.ingest(&[0.; WINDOW], false).unwrap();
-        assert_eq!(data.len(), 2 * (4800 + WINDOW * (2 * windows + 1)));
+        assert_eq!(data.len(), 2 * (PRE + WINDOW * (2 * windows + 1)));
+    }
+    #[test]
+    fn delayed_echo_is_blocked_but_quiet_speech_resumes_after_tail() {
+        let mut gate = PlaybackGate::default();
+        assert_eq!(
+            gate.observe(0.16, true, 0., false, false, false),
+            (false, false, false)
+        );
+        for i in 1..REF_WINDOWS {
+            let playing = i < 5;
+            assert_eq!(
+                gate.observe(0., playing, 0.045, true, false, false),
+                (false, playing, false)
+            );
+        }
+        assert_eq!(
+            gate.observe(0., false, 0.006, true, false, false),
+            (true, false, false)
+        );
+    }
+    #[test]
+    fn vad_level_preserves_quiet_floor_original_pcm_and_loud_onsets() {
+        let mut level = VadLevel::default();
+        let mut input = [0.001; WINDOW];
+        let mut out = [0.0; WINDOW];
+        level.prepare(&input, &mut out);
+        assert_eq!(input, out);
+        input[0] = -0.008;
+        level.prepare(&input, &mut out);
+        assert_eq!(input[0], -0.008);
+        assert!(out[0] < -0.01 && out[0] >= -0.032);
+        input[0] = 0.001;
+        level.prepare(&input, &mut out);
+        assert_eq!(input, out);
+        input[0] = 0.9;
+        level.prepare(&input, &mut out);
+        assert_eq!(input, out);
+    }
+
+    #[test]
+    fn vad_has_no_gain_jump_at_the_noise_floor() {
+        let mut last = 1.0;
+        for x in 1..=300 {
+            let mut level = VadLevel::default();
+            let mut out = [0.0; WINDOW];
+            let peak = x as f32 / 32768.0;
+            level.prepare(&[peak; WINDOW], &mut out);
+            let gain = out[0] / peak;
+            assert!((gain - last).abs() < 0.025);
+            last = gain;
+        }
+    }
+
+    #[test]
+    fn speech_already_underway_interrupts_late_tts_only_in_hands_free_mode() {
+        let mut gate = PlaybackGate::default();
+        assert_eq!(gate.observe(0., false, 0.03, true, false, false), (true, false, false));
+        assert_eq!(gate.observe(0.1, true, 0.03, true, true, false), (true, true, true));
+        assert_eq!(gate.observe(0.1, true, 0.03, true, true, true), (true, false, false));
+    }
+
+    #[test]
+    fn interrupt_requires_speech_and_respects_wake_only() {
+        let mut gate = PlaybackGate::default();
+        assert_eq!(
+            gate.observe(0.02, true, 0.015, true, false, false),
+            (true, true, true)
+        );
+        assert_eq!(
+            gate.observe(0.02, true, 0.06, true, false, true),
+            (true, false, false)
+        );
+        assert_eq!(
+            gate.observe(0.02, true, 0.09, false, false, false),
+            (false, false, false)
+        );
+        assert_eq!(
+            gate.observe(0.02, true, 0.001, true, true, true),
+            (true, false, false)
+        );
+        let mut segment = Segmenter::default();
+        for _ in 0..10 {
+            segment.ingest(&[0.2; WINDOW], false);
+        }
+        segment.trim_echo();
+        segment.ingest(&[0.1; WINDOW], true);
+        assert_eq!(segment.speech.len(), PRE_INTERRUPT + WINDOW);
+        assert_eq!(
+            segment.pending_pcm(&mut 0).len(),
+            2 * (PRE_INTERRUPT + WINDOW)
+        );
     }
     #[test]
     fn downsample_counts() {

@@ -65,6 +65,10 @@ fn set_speech_pause(milliseconds: u32) -> PyResult<()> {
     audio::set_speech_pause(milliseconds).map_err(fail)
 }
 #[pyfunction]
+fn set_wake_only(enabled: bool) {
+    audio::set_wake_only(enabled);
+}
+#[pyfunction]
 fn audio_error() -> String {
     audio::error()
 }
@@ -161,6 +165,7 @@ pub fn register(m: &PyModule) -> PyResult<()> {
         audio_input_info,
         active_input,
         set_speech_pause,
+        set_wake_only,
         audio_error,
         capture_running,
         begin_playback,

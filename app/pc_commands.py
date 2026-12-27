@@ -9,11 +9,16 @@ class ControlError(RuntimeError):
     """Safe to display in the dashboard."""
 
 
-_PREFIX = re.compile(r"^(пк|управление пк|на компьютере|на пк)([,: ]+|$)", re.I)
+_PREFIX = re.compile(
+    r"^(задач[аи] (?:на|для) пк|задача пк|пк|управление пк|на компьютере|на пк)([,: ]+|$)",
+    re.I,
+)
 _SPOKEN = re.compile(
     r"(?:окна|список окон|покажи|какие окна|открой|запусти|переключись|активируй|"
     r"снимок|сделай|скрин|скриншот|клик|кликни|щ[её]лкни|двойной|правый|нажми(?:те)?|"
     r"перемести|наведи|перетащи|прокрути|пролистай|напечатай|набери|введи|"
+    r"добавь|допиши|впиши|замени|убери|сотри|очисти|исправь|отредактируй|поменяй|"
+    r"закрой|вычисли|посчитай|"
     r"в окне|помощь|команды|стоп|останови|отмена|найди|выбери|посмотри|прочитай|опиши|задача)\b", re.I)
 # A direct instruction can come from either the composer or the microphone.
 # Avoid unqualified "напиши" and "найди" which are also normal conversation.
@@ -67,7 +72,7 @@ _NAMES = {
 }
 _KEYS = {
     "enter", "escape", "tab", "space", "backspace", "delete", "home", "end",
-    "left", "right", "up", "down", "pageup", "pagedown", "f5",
+    "left", "right", "up", "down", "pageup", "pagedown", "f5", "f11",
 }
 _CHORDS = {"ctrl+" + k for k in "acvxfzys"} | {
     "ctrl+home", "ctrl+end", "ctrl+left", "ctrl+right", "shift+tab",

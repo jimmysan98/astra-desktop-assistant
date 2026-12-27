@@ -144,7 +144,8 @@ def test_streaming_only_enabled_for_local_vosk(mic, monkeypatch, vosk):
     monkeypatch.setattr(live_stt, "use_live_vosk", lambda: vosk)
     rt._listening_generation = 9
     assert rt.capture(True)
-    assert rt.core.configure_capture.call_args.args[2:] == (("", 9) if vosk else ("",))
+    assert rt.core.configure_capture.call_args.args[2:] == ("", 9)
+    assert rt._streaming_stt is vosk
 
 
 @pytest.mark.parametrize("invalid", ["gap", "duplicate", "different", "odd", "oversize"])

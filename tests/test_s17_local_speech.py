@@ -45,8 +45,9 @@ def test_pause_keeps_second_half_of_question(tmp_path, monkeypatch, millis, wind
         SessionOptions=SimpleNamespace, InferenceSession=lambda *a,**kw: vad))
     core._capture("inert.onnx",threading.Event())
     assert not core.audio_error()
-    assert [evt["type"] for evt,_ in events] == ["speech"]
-    assert len(events[0][1]) == (4+windows-1+6+windows)*1024
+    assert [evt["type"] for evt,_ in events] == ["speech.start", "speech"]
+    assert events[0][1] == b""
+    assert len(events[1][1]) == (4+windows-1+6+windows)*1024
 
 
 def test_pause_upgrade_and_range(tmp_path):

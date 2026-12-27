@@ -2,7 +2,7 @@
 ; Compiles a self-contained AstraSetup.exe from dist\streaming\AstraStandalone.
 
 #ifndef AppVersion
-  #define AppVersion "1.6.0"
+  #define AppVersion "1.7.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\streaming\AstraStandalone"

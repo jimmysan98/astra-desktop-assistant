@@ -18,7 +18,7 @@ from urllib.parse import urlencode, urlsplit
 from .providers.llm import _MODES
 from .action_targets import CommandLaunch, LAUNCH_REPLIES, local_executable, web_url
 from .avatar_library import AvatarLibrary, KINDS
-from .desktop_intents import desktop_command, local_search, open_desktop, resolve_topic, search_query
+from .desktop_intents import desktop_command, desktop_launch_error, local_search, open_desktop, resolve_topic, search_query
 from .dialogue_memory import (MAX_TURNS, LocalReply, archive_topic, bounded_turn,
                               channel, clipped, recall, restore_pairs)
 from .providers.memory import validate_chat_id
@@ -67,23 +67,55 @@ class ModelKeys(VoiceAccess):
                 for name in (*PROVIDERS, "brave")}
 
 
-_VOICE_STOP = frozenset({"стоп", "отмена", "остановись", "останови управление", "хватит"})
+_VOICE_STOP = frozenset({"стоп", "отмена", "отмени", "остановись", "останови управление", "хватит", "не надо"})
 _OTHER_ASSISTANTS = (
     "астра", "остра", "астро", "джарвис", "astra", "jarvis",
-    "алиса", "сири", "siri", "alexa", "алекса", "маруся", "кортана", "cortana", "салют",
+    "алиса", "алис", "сири", "siri", "alexa", "алекса", "маруся", "кортана", "cortana", "салют",
+    "гугл", "google", "яндекс алиса",
+)
+_NON_ASSISTANT_LEAD = frozenset({
+    "пожалуйста", "пж", "задача", "задачи", "задачу", "подача", "текст", "строка",
+    "вторая", "второй", "новая", "новой", "да", "хорошо", "ладно", "разрешаю",
+    "подтверждаю", "добавь", "допиши", "впиши", "замени", "поменяй", "напиши",
+    "напечатай", "введи", "набери", "открой", "закрой", "удали", "убери", "сотри",
+    "очисти", "исправь", "переключись", "перейди", "найди", "поищи", "покажи",
+    "посмотри", "вычисли", "посчитай", "в", "на", "из", "для",
+})
+_EDITOR_FOLLOWUP_RE = re.compile(
+    r"^(?:добавь|допиши|впиши|припиши|замени|поменяй|напиши|напечатай|введи|набери)\b",
+    re.I,
+)
+_OPEN_WINDOW_SWITCH_CLOSE_RE = re.compile(
+    r"^(?:перейди в|переключись на|активируй|закрой)\s+(?:(?:уже\s+)?(?:открыт\w+\s+)?(?:окно|приложение|программу)\s+)?(.+)$",
+    re.I,
+)
+_OPEN_WINDOW_IN_APP_RE = re.compile(
+    r"^в\s+([^,:]{2,40}?)[,: ]+(?:нажми|кликни|напечатай|напиши|введи|набери|выдели|найди|поищи|"
+    r"открой|перейди|прокрути|пролистай|посмотри|опиши|прочитай|покажи|сделай|замени|создай|вставь|"
+    r"нарисуй|посчитай|вычисли|закрой|запусти|измени|добавь|удали|выбери|переключи|сохрани|"
+    r"разверни|сверни|начни|останови|включи|выключи|обнови|перезагрузи)\b",
+    re.I,
 )
 
 
-def _get_app_plan(line):
+def _normalize_spoken(line):
+    try:
+        from .pc_apps import normalize_voice_command
+        return normalize_voice_command(line)
+    except Exception:
+        return line
+
+
+def _get_app_plan(line, *, active_app=None):
     try:
         from .pc_control import _parse_app_plan
-        return _parse_app_plan(line)
+        return _parse_app_plan(line, active_app=active_app)
     except Exception:
         return None
 
 
-def _has_app_plan(line):
-    return _get_app_plan(line) is not None
+def _has_app_plan(line, *, active_app=None):
+    return _get_app_plan(line, active_app=active_app) is not None
 
 
 def normalize(text):
@@ -219,7 +251,9 @@ class AssistantServices:
         )
         self.attachments = attachments.Attachments()
         self.pc = PCControl()
+        self._open_win_cache = (0.0, ())
         self.pc_mode = "direct"
+        self.pc_revision = 0
         self.pc_cloud = False
         self._file_context = {}
         self.screen = attachments.ScreenView()
@@ -354,6 +388,7 @@ class AssistantServices:
                 self.reset_thread(chat_id=self.chat_id)
             if (profile != self.profile or commands != self.commands or pc_mode != self.pc_mode
                     or self.pc_cloud and not pc_cloud):
+                self.pc_revision += 1
                 self.pc.stop()
                 self._search_offer = None
             self.pc_mode, self.pc_cloud = pc_mode, pc_cloud
@@ -426,7 +461,7 @@ class AssistantServices:
         if name == "астра":
             if not strict:
                 return ("астра", "остра", "астро", "джарвис", "astra", "jarvis")
-            return ("астра", "остра", "астро")
+            return ("астра", "остра", "астро", "astra")
         return (name,)
 
     def _hands_free(self):
@@ -438,13 +473,39 @@ class AssistantServices:
 
     def _addressed_other_assistant(self, text):
         query = text.strip().lower().replace("ё", "е")
+        query = re.sub(r"^(?:эй|привет|слушай|окей|ок|ok|hey)[,\s]+", "", query)
         own = set(self._wake_names(strict=True))
         for name in _OTHER_ASSISTANTS:
             if name in own:
                 continue
             if re.match(re.escape(name) + r"(?:(?:[,.!?…:\s—–]|-(?=\s|$))[,.!?…:\s—–-]*|$)", query):
                 return True
+            # A trailing name on a brief answer is an address. Never remove it
+            # from a literal dictated to an editor.
+            if re.fullmatch(r"(?:да|нет|разрешаю|отмена|стоп|подтверждаю|да[, ]+разрешаю)[, ]+"
+                            + re.escape(name) + r"[.!?]*", query):
+                return True
         return False
+
+    def review_address(self, text):
+        called, line = self.addressed(text, strict=True)
+        if called:
+            return True, line
+        for name in self._wake_names(strict=True):
+            suffix = re.search(r"[, ]+" + re.escape(name) + r"[.!]*$", line.casefold())
+            if suffix:
+                return True, line[:suffix.start()]
+        return False, line
+
+    @staticmethod
+    def voice_stop(line):
+        return normalize(line) in _VOICE_STOP
+
+    def replaces_review(self, line):
+        """Only a distinct local command can replace an open consent prompt."""
+        return bool(self._command_for(line) or self.pc_query(line) is not None
+                    or re.fullmatch(r"(?:скажи[, ]+)?(?:который час|сколько (?:сейчас )?времени|"
+                                    r"какое сейчас время|какая (?:сегодня )?дата)[?!.]*", line, re.I))
 
     def addressed(self, text, *, strict=False):
         """Strip just a whole, initial invocation. Preserve the user's casing."""
@@ -490,35 +551,91 @@ class AssistantServices:
             return self.addressed(text, strict=True)[0], line
         return called, line
 
+    def _recent_editor_app(self, line):
+        if not self.pc.live or not isinstance(line, str) or not _EDITOR_FOLLOWUP_RE.match(line.strip()):
+            return None
+        if hasattr(self.pc, "recent_app"):
+            recent = self.pc.recent_app(self.thread_id)
+            if recent:
+                return recent
+        try:
+            fg = self.pc.live.foreground()
+            if isinstance(fg, tuple) and len(fg) >= 3 and isinstance(fg[2], int) and fg[2] > 0:
+                import psutil
+                name = psutil.Process(fg[2]).name().casefold()
+                if name == "notepad.exe":
+                    return name
+        except Exception:
+            pass
+        return None
+
+    def _open_window_pc_match(self, line: str) -> bool:
+        """Recognize commands targeting any currently open Windows application
+        (including portable apps without Start Menu shortcuts), without hijacking chat."""
+        if not self.pc.live or not isinstance(line, str) or line.rstrip().endswith("?"):
+            return False
+        stripped = line.strip(" .!")
+        candidate = None
+        if m := _OPEN_WINDOW_SWITCH_CLOSE_RE.fullmatch(stripped):
+            candidate = m.group(1).strip()
+        elif m := _OPEN_WINDOW_IN_APP_RE.match(stripped):
+            candidate = m.group(1).strip()
+        if not candidate or len(candidate) < 2 or len(candidate) > 60:
+            return False
+        now = time.monotonic()
+        cached_at, rows = self._open_win_cache
+        if now - cached_at > 2.0:
+            try:
+                rows = tuple(self.pc.driver_factory().windows())
+            except Exception:
+                rows = ()
+            self._open_win_cache = (now, rows)
+        if not rows:
+            return False
+        try:
+            from .pc_app_discovery import match_open_window_app
+            return bool(match_open_window_app(candidate, list(rows)))
+        except Exception:
+            return False
+
     def accepts_speech(self, text):
-        # Always allow immediate voice Stop while PC control is active.
-        if self.pc.active and normalize(text) in _VOICE_STOP:
+        # Always allow immediate voice Stop while PC control, review, or clarification is active.
+        if (self.pc.active or self.pc.has_pending_clarification(self.thread_id)
+                or self.pc.has_pending_review(self.thread_id)) and normalize(text) in _VOICE_STOP:
             return True
         strict_called = self.addressed(text, strict=True)[0]
         called, line = self.speech_address(text)
         hands_free = self._hands_free()
         # Reject commands addressed to a different assistant name, even in hands-free mode.
-        if not strict_called and hands_free and self._addressed_other_assistant(text):
+        if (not strict_called and (hands_free or self.pc.active or self.pc.has_pending_clarification(self.thread_id)
+                                   or self.pc.has_pending_review(self.thread_id))
+                and self._addressed_other_assistant(text)):
             return False
         if self.profile["wake_only"]:
             return strict_called or (called and self._needs_name(self._command_for(line)))
-        if self.pc.live and (natural_request(line) or look_request(line) or _has_app_plan(line)
-                             or self.pc.matches_clarification(self.thread_id, line)):
+        norm_line = _normalize_spoken(line)
+        recent_app = self._recent_editor_app(norm_line)
+        if self.pc.live and (natural_request(norm_line) or look_request(norm_line)
+                             or _has_app_plan(norm_line, active_app=recent_app)
+                             or self.pc.matches_clarification(self.thread_id, line)
+                             or self.pc.matches_review_response(self.thread_id, line)
+                             or self._open_window_pc_match(norm_line)):
             # In Skydive hands-free mic mode, accept live commands immediately.
             # Otherwise require the configured wake name.
             if hands_free:
                 return True
             return strict_called
-        if look_request(line) and not called:
+        if look_request(norm_line) and not called:
             # This shortcut only opens a read-only window chooser. Input
             # commands and explicit PC mode still need the configured name.
             return not self.profile["wake_only"]
-        possible = re.sub(r"^(?:астра|остра|астро|джарвис|astra|jarvis)[,.!?…:\s—–]+", "", line, flags=re.I)
+        possible = re.sub(r"^(?:астра|остра|астро|джарвис|astra|jarvis)[,.!?…:\s—–]+", "", norm_line, flags=re.I)
         # An address to a different assistant must not send a PC task to ordinary chat.
-        is_polite = bool(re.match(r"^(?:пожалуйста|пж)\b", line, re.I))
-        other = None if is_polite else re.match(r"^[^\W\d_][\w-]{0,39}[,!:…—–\s]+(.+)$", line)
+        first_word = (re.match(r"^([^\W\d_][\w-]{0,39})\b", norm_line) or (None,))[0]
+        lead_key = first_word.casefold().replace("ё", "е") if first_word else ""
+        other = None if lead_key in _NON_ASSISTANT_LEAD else re.match(r"^[^\W\d_][\w-]{0,39}[,!:…—–\s]+(.+)$", norm_line)
         if pc_request(possible) is not None:
-            if hands_free and possible == line and (strict_called or not called):
+            if hands_free and possible == norm_line and (strict_called or not called):
                 return True
             return strict_called
         if not called and other and (
@@ -526,9 +643,9 @@ class AssistantServices:
                 or self._needs_name(self._command_for(other[1]))
                 or (self.pc.live and (natural_request(other[1]) or look_request(other[1]) or _has_app_plan(other[1])))):
             return strict_called
-        if hands_free and self._needs_name(self._command_for(line)):
+        if hands_free and self._needs_name(self._command_for(norm_line)):
             return True
-        needs_name = self.profile["wake_only"] or self._needs_name(self._command_for(line))
+        needs_name = self.profile["wake_only"] or self._needs_name(self._command_for(norm_line))
         if attachments.screen_request(line):
             return not self.profile["wake_only"] or strict_called
         return called or not needs_name
@@ -553,7 +670,8 @@ class AssistantServices:
         if other and desktop_command(other[1]):
             return LocalReply(f"Сейчас моё имя «{self.profile['wake_name']}». Повторите команду с этим именем.")
         if phrase in {"стоп", "остановись", "останови управление"} or (
-                self.pc.active and phrase in {"отмена", "хватит"}):
+                (self.pc.active or self.pc.has_pending_clarification(self.thread_id))
+                and phrase in {"отмена", "отмени", "хватит", "не надо", "не нужно"}):
             return "стоп"
         if self.pc.matches_clarification(self.thread_id, line):
             return line
@@ -565,13 +683,17 @@ class AssistantServices:
             return None
         if attachments.screen_request(line):
             return None
-        query = pc_request(line)
+        norm_line = _normalize_spoken(line)
+        query = pc_request(norm_line)
         if query is None and self.pc.live:
-            query = natural_request(line)
+            query = natural_request(norm_line)
         if query is None and self.pc.live:
-            plan = _get_app_plan(line)
+            recent_app = self._recent_editor_app(norm_line)
+            plan = _get_app_plan(norm_line, active_app=recent_app)
             if plan is not None and (not line.rstrip().endswith("?") or plan.kind == "status"):
-                return line
+                return norm_line
+            if self._open_window_pc_match(norm_line):
+                return norm_line
         return query
 
     def inspection_goal(self, query, mode="chat"):
@@ -634,6 +756,8 @@ class AssistantServices:
             return "Открытие сайтов отключено при автономном запуске."
         if action == "app" and not local_path(target).is_file():
             return "Файл программы не найден. Измените путь в командах."
+        if action == "desktop":
+            return desktop_launch_error(target)
         return None
 
     @staticmethod
@@ -762,11 +886,12 @@ class AssistantServices:
                      "Приложение распознаёт прямые команды «открой браузер», «открой калькулятор», "
                      "«найди информацию о…», «найди файл…», «запомни…». Твой текст не выполняет действия на ПК. "
                      "Не заявляй об исполнении без результата приложения. "
-                     "Ты помощник Астра с управлением ПК. По прямой команде пользователя приложение умеет "
-                     "смотреть весь выбранный экран («что на экране?»), окно и доступное выделение («посмотри»), "
-                     "описывать прикреплённые картинки, управлять мышью и клавиатурой, "
-                     "переходить между разрешёнными окнами («Задача на ПК»), работать с сообщениями через "
-                     "«Плюс» → «Мессенджер». Если нет кадра, подскажи, как его выбрать. "
+                     "Ты помощник Астра с управлением ПК. Приложение само распознаёт естественные просьбы "
+                     "открыть или переключить программу, редактировать текст в Блокноте, считать в Калькуляторе, "
+                     "работать в браузере, Discord и других окнах без специальных префиксов вроде «Задача на ПК», "
+                     "а также смотреть экран («что на экране?»), окно и выделение («посмотри») и сообщения через "
+                     "«Плюс» → «Мессенджер». Если просьба попала в обычный чат без запуска действия, не заявляй "
+                     "о выполнении и не требуй специальный префикс — коротко уточни нужное окно и конкретное действие. "
                      "Для речи начинай с краткой фразы. При необходимости в начале ответа "
                      "можешь поставить [emotion:happy], [emotion:sad], [emotion:surprised] или [gesture:wave]. " + _MODES[mode] + " " + personal}]
         if context:

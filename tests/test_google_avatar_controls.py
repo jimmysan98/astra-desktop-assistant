@@ -216,7 +216,7 @@ class _MockCaptureController:
         self.error_msg = ""
 
     def attach(self, core: PortableCore) -> None:
-        def configure_capture(model: Any, wake: Any = None) -> None:
+        def configure_capture(model: Any, wake: Any = None, *, stream_id: int | None = None) -> None:
             self.configured.append((model, wake))
 
         def start_audio_capture() -> bool:

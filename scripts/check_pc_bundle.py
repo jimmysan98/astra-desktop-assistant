@@ -43,7 +43,7 @@ def check_bundle(folder):
     required = {"clr", "clr_loader", "pythonnet", "webview", "vosk", "winrt.windows.media.ocr",
                 "comtypes.client", "PIL.ImageDraw", "PIL.ImageFont"}
     required |= {PACKAGE + ".app." + n for n in (
-        "pc_access", "pc_apps", "pc_commands", "pc_control", "pc_live", "command_bar", "pc_messages", "pc_vision", "pc_windows",
+        "pc_access", "pc_apps", "pc_app_discovery", "pc_commands", "pc_control", "pc_live", "command_bar", "pc_messages", "pc_notepad", "pc_vision", "pc_windows",
         "pc_win_input", "pc_independent", "pc_cursor", "live_stt", "runtime", "desktop_api", "desktop_intents", "assistant_services", "pipeline",
         "attachments", "displays", "local_vision", "ui_server", "overlay", "window_manager",
         "bridge", "main", "avatar_library",

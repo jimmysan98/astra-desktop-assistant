@@ -85,6 +85,7 @@ class LocalInference:
         self._idle_seconds = idle_seconds
         self._idle = None
         self._closing = None
+        self.keep_warm = None
 
     def _cancel_idle(self):
         if self._idle is not None:
@@ -94,6 +95,9 @@ class LocalInference:
     def _expire(self):
         self._idle = None
         if not self.queues and self.process is not None:
+            if self.keep_warm and self.keep_warm():
+                self._idle = asyncio.get_running_loop().call_later(self._idle_seconds, self._expire)
+                return
             self._closing = asyncio.create_task(self.close())
 
     async def _read(self, conn):

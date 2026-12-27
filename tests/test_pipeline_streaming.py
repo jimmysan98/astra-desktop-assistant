@@ -212,6 +212,8 @@ def test_silero_vad_to_vosk_with_recorded_pcm(monkeypatch, quiet):
         assert await asyncio.to_thread(core.start_audio_capture)
         await asyncio.to_thread(core._input.join, 10)
         assert not core.capture_running() and not core.audio_error()
-        assert segments and all(e["type"] == "speech" and len(buf) > 9600 for e,buf in segments)
+        assert segments and len(segments) % 2 == 0
+        assert all(e["type"] == "speech.start" and not buf for e,buf in segments[::2])
+        assert all(e["type"] == "speech" and len(buf) > 9600 for e,buf in segments[1::2])
         assert "добрый день" in await SpeechRecognizer().transcribe(b"".join(buf for _,buf in segments))
     asyncio.run(run())

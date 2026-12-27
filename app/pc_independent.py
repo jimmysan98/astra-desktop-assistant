@@ -112,6 +112,43 @@ def _line(text):
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _native_selection(raw, separator, positions):
+    """Map UTF-16 offsets without inventing CRLF pairs in mixed documents."""
+    text = _line(raw)
+    # RichEdit exposes CRLF via WM_GETTEXT but normally counts a single CR
+    # per paragraph in EM_GETSEL. A plain Edit counts the actual code units.
+    basis = text.replace("\n", "\r") if separator == "\r" else raw
+    if separator == "\r" and "\r\n" in raw and "\r" in raw.replace("\r\n", ""):
+        # An offset beyond the normalized length proves the raw layout.
+        # Inside the ambiguous range we must not guess a caret location.
+        if max(positions) > _units(basis):
+            basis = raw
+        elif any(pos > _units(raw.partition("\r\n")[0]) for pos in positions):
+            raise ControlError("Не удалось однозначно определить выделение при смешанных переносах строк.")
+    selection = []
+    for pos in positions:
+        index = _offset(basis, pos)
+        if index and basis[index-1:index+1] == "\r\n":
+            raise ControlError(_FIELD_CHANGED)
+        selection.append(len(_line(basis[:index])))
+    return text, tuple(selection), basis
+
+
+def _native_position(text, position, basis):
+    if _line(basis) != text or not 0 <= position <= len(text):
+        raise ControlError(_FIELD_CHANGED)
+    if "\r\n" not in basis:
+        return _units(basis[:position])
+    if position == len(text):
+        return _units(basis)
+    raw_position = position
+    for match in re.finditer(r"\r\n", basis):
+        if match.start() >= raw_position:
+            break
+        raw_position += 1
+    return _units(basis[:raw_position])
+
+
 def _word(text, at):
     for part in re.finditer(r"\w+|[^\w\s]+", text):
         if part.start() <= at < part.end():
@@ -212,6 +249,10 @@ def _wait_for_update(read, before, guard, cancel):
 
 class _Editor:
     """Use the native selection in Edit/RichEdit, a private caret for UIA fields."""
+    @classmethod
+    def native(cls, handle):
+        return cls(_Target(None, (), "Document", (), handle))
+
     def __init__(self, target):
         import win32con as w
         import win32gui as gui
@@ -240,7 +281,7 @@ class _Editor:
             raise ControlError(_UNSUPPORTED)
         return style
 
-    def read(self):
+    def read(self, *, stable=False):
         import win32con as w
         h = self.handle
         if not h:
@@ -251,18 +292,52 @@ class _Editor:
                 raise ControlError(_UNSUPPORTED)
             return value, None
         self._writable_style()
+        if stable:
+            # SendInput is asynchronous. Discard torn reads, never replay a key.
+            for _ in range(5):
+                pair = _message(h, w.EM_GETSEL)
+                try:
+                    result = self._read_native()
+                except ControlError:
+                    if pair == _message(h, w.EM_GETSEL):
+                        raise
+                else:
+                    if pair == _message(h, w.EM_GETSEL):
+                        return result
+                time.sleep(.005)
+            raise ControlError("Не удалось получить согласованное состояние документа.")
+        return self._read_native()
+
+    def _read_native(self):
+        import win32con as w
+        h = self.handle
         size = _message(h, w.WM_GETTEXTLENGTH)
         if not 0 <= size <= _LIMIT:
-            raise ControlError("Для фонового ввода выберите документ короче 60 000 знаков.")
+            raise ControlError("Для проверки ввода выберите документ короче 60 000 знаков.")
         buffer = ct.create_unicode_buffer(size + 1)
         count = _message(h, w.WM_GETTEXT, size + 1, ct.addressof(buffer))
         if count != _units(buffer.value) or (size and not count):
             raise ControlError(_FIELD_CHANGED)
-        value = _line(buffer.value)
-        raw = value.replace("\n", self.separator)
         pair = _message(h, w.EM_GETSEL) & 0xffffffff
-        selection = tuple(len(_line(raw[:_offset(raw, pos)])) for pos in (pair & 65535, pair >> 16))
+        value, selection, self._basis = _native_selection(
+            buffer.value, self.separator, (pair & 65535, pair >> 16))
         return value, selection
+
+    def place_caret(self, text, position):
+        import win32con as w
+        self._writable_style()
+        if self._read_native()[0] != text:
+            raise ControlError(_FIELD_CHANGED)
+        offset = _native_position(text, position, self._basis)
+        _message(self.handle, w.EM_SETSEL, offset, offset)
+
+    def replace_selection(self, value):
+        """One undoable native edit, addressed to the already approved field."""
+        import win32con as w
+        if not self.handle or not self.newline:
+            raise ControlError(_UNSUPPORTED)
+        self._writable_style()
+        _message(self.handle, w.EM_REPLACESEL, 1, value.replace("\n", self.separator))
 
     def apply(self, text, start, end, replacement, before_edit, guard, cancel):
         import win32con as w
@@ -272,7 +347,7 @@ class _Editor:
             raise ControlError(_UNSUPPORTED)
         if self.handle:
             def native(pos):
-                return _units(text[:pos].replace("\n", self.separator))
+                return _native_position(text, pos, getattr(self, "_basis", text.replace("\n", self.separator)))
 
             before_edit()
             _message(self.handle, w.EM_SETSEL, native(start), native(end))
@@ -477,6 +552,11 @@ class IndependentInput:
             return
         editor = _Editor(target)
         text, selection = editor.read()
+        editing = getattr(self.desktop, "_editing", None)
+        if editing:
+            before, _ = editing
+            if (target.native, text, selection) != (before.field, before.text, before.selection):
+                raise ControlError(_FIELD_CHANGED)
         if point:
             if dest and not target.contains(dest):
                 raise ControlError("В фоновом режиме можно выделить текст только внутри одного поля.")

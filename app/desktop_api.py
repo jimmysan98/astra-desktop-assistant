@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from .assistant_services import AssistantError, weather, web_url, normalize
 from .attachments import FileError, ScreenView
-from .voice_access import offline
+from .voice_access import offline, sync_wake_only
 from .overlay import ANCHORS, initial_pose
 
 
@@ -69,6 +69,12 @@ class DesktopAPI:
         rt = getattr(self, "_runtime", None)
         return bool(rt and isinstance(token, str) and rt.services.pc.resolve(token, index, independent))
 
+    def pc_review_pending(self, token):
+        """A click can race a voice response before WebView receives review.done."""
+        rt = getattr(self, "_runtime", None)
+        return bool(rt and isinstance(token, str)
+                    and token == rt.services.pc.review_token(rt.services.thread_id))
+
     def allow_pc_model(self, token):
         rt = getattr(self, "_runtime", None)
         return bool(rt and isinstance(token, str) and rt.services.pc.remember_model(token))
@@ -111,8 +117,7 @@ class DesktopAPI:
             svc.save(profile=dict(svc.profile, wake_only=enabled))
         except (ValueError, OSError):
             return False
-        if not getattr(rt, "native", True) and hasattr(rt.core, "wake_only"):
-            rt.core.wake_only = enabled
+        sync_wake_only(rt.core, enabled)
         if getattr(svc.pc, "live", None) is not None:
             svc.pc.live.hands_free = (not enabled) and bool(rt.core.capture_running())
         manager = getattr(self, "window_manager", None)
@@ -476,8 +481,7 @@ class DesktopAPI:
                     r.services.save(profile=p)
                     if hasattr(r.core, "set_speech_pause"):
                         r.core.set_speech_pause(p["pause_ms"])
-                    if not r.native:
-                        r.core.wake_only = p["wake_only"]
+                    sync_wake_only(r.core, p["wake_only"])
                     if getattr(r.services.pc, "live", None) is not None:
                         if p["wake_only"]:
                             r.services.pc.live.hands_free = False

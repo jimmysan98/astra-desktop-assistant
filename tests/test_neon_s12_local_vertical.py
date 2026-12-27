@@ -270,6 +270,10 @@ def test_single_microphone_owner_no_second_input_stream(tmp_path, monkeypatch):
 def test_s12_defect_runtime_close_after_mic_toggle_must_not_leak_inference_process(tmp_path, monkeypatch):
     """Defect P1 (app/runtime.py:198,93-96 + app/inference.py:195): untracked _warmup(microphone=True) leaves AstraInference alive after rt.close()."""
 
+    # Runtime reads the preferred device at construction. Do not let a real
+    # user's selected microphone change the arity of this default-device fake.
+    monkeypatch.setattr(sys.modules["astra_assistant.app.config"], "USER_CONFIG_FILE", tmp_path / "test.json")
+
     class FakeInputStream:
         def __init__(self, direction: str, rate: int):
             assert direction == "input" and rate == 16000

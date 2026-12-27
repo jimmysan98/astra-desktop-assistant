@@ -31,15 +31,15 @@ _PROTOCOLS = {
 _TITLES = {
     "браузер": "браузер", "браузер по умолчанию": "браузер",
     "браузеров": "браузер", "браузера": "браузер",
-    "проводник": "Проводник", "папку загрузок": "загрузки",
+    "проводник": "Проводник", "папку загрузок": "загрузки", "папку загрузки": "загрузки",
     "загрузки": "загрузки", "документы": "документы", "блокнот": "Блокнот",
     "калькулятор": "калькулятор", "пейнт": "Paint", "paint": "Paint",
     "параметры windows": "параметры Windows", "настройки виндовс": "параметры Windows",
     "настройки windows": "параметры Windows", "настройки вай фай": "настройки Wi-Fi",
     "настройки wifi": "настройки Wi-Fi", "настройки wi-fi": "настройки Wi-Fi",
     "настройки блютуз": "настройки Bluetooth", "настройки bluetooth": "настройки Bluetooth",
-    "папку музыка": "музыку", "папку видео": "видео", "папку изображения": "изображения",
-    "папку документы": "документы",
+    "папку музыка": "музыку", "папку музыку": "музыку", "папку видео": "видео", "папку изображения": "изображения",
+    "папку документы": "документы", "папку рабочий стол": "рабочий стол",
     "дискорд": "discord", "discord": "discord",
     "хром": "chrome", "google chrome": "chrome", "chrome": "chrome",
     "эдж": "edge", "microsoft edge": "edge", "edge": "edge",
@@ -77,16 +77,75 @@ def desktop_command(phrase: str) -> dict | None:
                 reply=f"Сейчас открою {reply_title}.")
 
 
-def open_desktop(target: str) -> str:
+class LaunchUnavailable(str):
+    """Pre-launch availability error: spoken and shown as a warning without promising a launch."""
+
+
+_PROGRAM_DISPLAY = {
+    "блокнот": "Блокнот", "калькулятор": "Калькулятор", "paint": "Paint",
+    "диспетчер задач": "Диспетчер задач", "панель управления": "Панель управления",
+}
+
+
+def _find_system_program(exe_name: str) -> Path | None:
+    sys32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / exe_name
+    if sys32.is_file():
+        return sys32
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        winapps = Path(local_app) / "Microsoft" / "WindowsApps" / exe_name
+        if winapps.is_file():
+            return winapps
+    located = shutil.which(exe_name)
+    if located:
+        candidate = Path(located)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _resolve_desktop_target(target: str) -> tuple[str, object] | tuple[None, str]:
+    """Resolve a built-in desktop target once for both pre-speech validation and launch."""
     if target == "браузер":
-        # Launch the user's HTML handler without a shell or any network request.
         from .config import UI_DIR
         path = UI_DIR / "browser_start.html"
-    elif target in _APP_LAUNCH:
+        if path.is_file():
+            return ("file", path)
+        return (None, "Не удалось найти стартовую страницу браузера.")
+    if target in _APP_LAUNCH:
         from .pc_apps import find_app_executable
         cmd = find_app_executable(target)
         if not cmd:
-            return "Не удалось найти приложение на компьютере."
+            return (None, f"Не удалось найти приложение «{_APP_LAUNCH[target]}» на этом компьютере.")
+        return ("cmd", cmd)
+    if target in _FOLDERS:
+        path = Path.home() / _FOLDERS[target]
+        if path.exists():
+            return ("file", path)
+        return (None, "Не удалось найти папку на этом компьютере.")
+    if target in _PROGRAMS:
+        exe = _find_system_program(_PROGRAMS[target])
+        if exe is not None:
+            return ("file", exe)
+        display = _PROGRAM_DISPLAY.get(target, target)
+        return (None, f"Не удалось найти приложение «{display}» на этом компьютере.")
+    if target in _PROTOCOLS:
+        return ("protocol", _PROTOCOLS[target])
+    raise ValueError("Неизвестная команда рабочего стола.")
+
+
+def desktop_launch_error(target: str) -> str | None:
+    """Return a user-facing error before speaking if the desktop target is unavailable."""
+    kind, value = _resolve_desktop_target(target)
+    return LaunchUnavailable(value) if kind is None else None
+
+
+def open_desktop(target: str) -> str:
+    kind, value = _resolve_desktop_target(target)
+    if kind is None:
+        return value
+    if kind == "cmd":
+        cmd = value
         if len(cmd) == 1:
             os.startfile(cmd[0])
         else:
@@ -99,18 +158,10 @@ def open_desktop(target: str) -> str:
                 close_fds=True,
             )
         return "Готово."
-    elif target in _FOLDERS:
-        path = Path.home() / _FOLDERS[target]
-    elif target in _PROGRAMS:
-        path = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / _PROGRAMS[target]
-    elif target in _PROTOCOLS:
-        os.startfile(_PROTOCOLS[target])
+    if kind == "protocol":
+        os.startfile(value)
         return "Готово."
-    else:
-        raise ValueError("Неизвестная команда рабочего стола.")
-    if not path.exists():
-        return "Не удалось найти программу или папку в Windows."
-    os.startfile(str(path))
+    os.startfile(str(value))
     return "Готово."
 
 

@@ -61,8 +61,11 @@ def _endpoint():
 
 
 class PortableCore:
+    CAPTURE_GENERATIONS = True
+
     def __init__(self):
         self.microphone = ""
+        self._stream_id = None
         self.live_vosk = False
         self.set_speech_pause(1200)
         self.wake_only = False
@@ -160,6 +163,7 @@ class PortableCore:
             if epoch != self._epoch:
                 return False
             self._epoch += 1
+            self._echo_gate.clear_reference()
         self._lip(0)
         return True
 
@@ -219,7 +223,10 @@ class PortableCore:
         # even the last partial window of an allowed pause is preserved.
         self._end_frames = (milliseconds + 31) // 32
 
-    def _capture(self, model, startup):
+    def _capture(self, model, startup, stream_id=None):
+        # Freeze the generation on this thread. Late messages from an old
+        # device must not be attributed to a replacement device.
+        origin = {} if stream_id is None else {"stream_id": stream_id}
         live = None
         try:
             if self.live_vosk:
@@ -268,13 +275,12 @@ class PortableCore:
                     # Interrupts can be confirmed after speech has already started.
                     # Only cancel the epoch that actually supplied the reference.
                     if decision.interrupt and not self.wake_only and epoch and self.cancel_playback(epoch):
-                        self._loop.call_soon_threadsafe(self._handler, {"type": "barge_in", "epoch": epoch}, b"")
+                        self._loop.call_soon_threadsafe(self._handler, {"type": "barge_in", "epoch": epoch, **origin}, b"")
                     if decision.speech:
                         if not speech:
                             # Interrupt PC work on speech onset even with the dashboard closed.
-                            if self.live_vosk or self._clients["dashboard"] or self._clients["avatar"]:
-                                self._loop.call_soon_threadsafe(self._handler, {"type": "speech.start"}, b"")
-                            speech.extend(pre)
+                            self._loop.call_soon_threadsafe(self._handler, {"type": "speech.start", **origin}, b"")
+                            speech.extend(pre[-8 * 1024:] if decision.interrupt else pre)
                             pre.clear()
                         speech.extend(data)
                         last = captured_at
@@ -284,34 +290,36 @@ class PortableCore:
                         speech.extend(data)
                     else:
                         pre.extend(data)
-                        del pre[:-9600]
+                        del pre[:-10 * 1024]  # ten whole 32 ms frames at 16 kHz
                     if (self._clients["dashboard"] or self._clients["avatar"]) and captured_at >= meter_at:
                         meter_at = captured_at + 0.125
                         rms = float(np.sqrt(np.mean(samples[0, 64:]**2)))
-                        event = {"type": "mic.level", "level": min(1., rms*10), "speech": bool(speech)}
+                        event = {"type": "mic.level", "level": min(1., rms*10), "speech": bool(speech), **origin}
                         self._loop.call_soon_threadsafe(self._handler, event, b"")
                     finished = bool(speech) and (silence >= self._end_frames or len(speech) >= 640000)
                     transcript = live.feed(speech, finished) if live else None
                     if finished:
-                        meta = {"type": "speech", "vad_ms": (time.monotonic()-last)*1000}
+                        meta = {"type": "speech", "vad_ms": (time.monotonic()-last)*1000, **origin}
                         if transcript is not None:
                             meta["transcript"] = transcript
                         self._loop.call_soon_threadsafe(self._handler, meta, bytes(speech))
                         speech.clear()
+                        levels = SpeechSignal()
         except Exception as exc:
             self._error = str(exc)
             if startup.is_set():
-                self._loop.call_soon_threadsafe(self._handler, {"type":"audio.error","message":self._error}, b"")
+                self._loop.call_soon_threadsafe(self._handler, {"type":"audio.error","message":self._error, **origin}, b"")
         finally:
             self._echo_gate.reset()
             if live:
                 live.close()
             startup.set()
 
-    def configure_capture(self, model, wake=None):
+    def configure_capture(self, model, wake=None, *, stream_id=None):
         if wake:
             raise RuntimeError("Для активации по имени требуется astra_core v1.")
         self._vad = model
+        self._stream_id = stream_id
 
     def start_audio_capture(self):
         if self.capture_running():
@@ -319,7 +327,7 @@ class PortableCore:
         self._error = ""
         self._stop.clear()
         ready = threading.Event()
-        self._input = threading.Thread(target=self._capture, args=(self._vad, ready), daemon=True)
+        self._input = threading.Thread(target=self._capture, args=(self._vad, ready, self._stream_id), daemon=True)
         self._input.start()
         if not ready.wait(10):
             self._stop.set()

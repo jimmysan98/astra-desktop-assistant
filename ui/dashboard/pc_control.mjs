@@ -1,8 +1,8 @@
 // Review is ephemeral. Never derive an action from text or store tokens and frames.
 const get = id => document.getElementById(id);
 let wake = 'астра';
-const prefix = /^(?:пк|управление пк|на компьютере|на пк)([,: ]+|$)/iu;
-const spoken = /^(?:окна|список окон|покажи|какие окна|открой|запусти|переключись|активируй|снимок|сделай|скрин|скриншот|клик|кликни|щелкни|двойной|правый|нажми|перемести|наведи|перетащи|прокрути|пролистай|напечатай|набери|введи|в окне|помощь|команды|стоп|останови|отмена|найди|выбери|посмотри|прочитай|опиши|задача|автозадача)(?![\p{L}\p{N}_])/u;
+const prefix = /^(задач[аи] (?:на|для) пк|задача пк|пк|управление пк|на компьютере|на пк)([,: ]+|$)/iu;
+const spoken = /^(?:окна|список окон|покажи|какие окна|открой|запусти|переключись|активируй|снимок|сделай|скрин|скриншот|клик|кликни|щелкни|двойной|правый|нажми|перемести|наведи|перетащи|прокрути|пролистай|напечатай|набери|введи|добавь|допиши|впиши|замени|убери|сотри|очисти|исправь|отредактируй|поменяй|закрой|вычисли|посчитай|в окне|помощь|команды|стоп|останови|отмена|найди|выбери|посмотри|прочитай|опиши|задача|автозадача)(?![\p{L}\p{N}_])/u;
 // Mark a typed command as local before the first history write. Only the
 // backend parses actions and binds them to the approved window.
 const directInput = /^(?:клик(?:ни)?|(?:дважды )?щелкни|двойной клик|правый клик|нажми|перетащи|(?:перемести|передвинь|подвинь|наведи) (?:мышь|мышку|курсор|указатель)|прокрути|пролистай|напечатай|набери текст|введи|выдели все|скопируй выделенное|открой новую вкладку|перейди в адресную строку|переключись на|активируй окно|покажи (?:список )?окна|список окон|какие окна открыты|(?:сделай )?снимок окна|опиши окно|что (?:ты )?(?:видишь|видно) в окне)(?![\p{L}\p{N}_])/u;
@@ -20,21 +20,40 @@ const specialInput = line => isWindowLook(line) || messageCommand.test(line) ||
   /^(?:(?:серия|по порядку)[,:]|(?:лкм|пкм|левый клик|нажмите)(?![\p{L}\p{N}_]))/u.test(line);
 // Err on the side of keeping natural desktop commands out of persistent
 // history. This predicate cannot launch or authorize a command.
-const app = '(?:блокнот[ае]?|notepad|калькулятор[ае]?|calculator|paint|пейнт[ае]?|проводник[ае]?|браузер[ае]?|(?:microsoft )?edge|эдж[ае]?|(?:google )?chrome|хром[ае]?|firefox|фаерфокс[ае]?|(?:microsoft )?(?:word|excel|powerpoint)|ворд[ае]?|эксел[ьяе]|пауэрпоинт[ае]?|telegram|телеграмм?[ае]?|discord|дискорд[ае]?|whatsapp|в[ао]тсап[ае]?|viber|вайбер[ае]?)';
-const inApp = new RegExp('^(?:в |(?:напиши|напечатай|введи|набери)(?: текст)? в |(?:открой|запусти) )' + app + '[,: ]+.', 'u');
+const app = '(?:блокнот[ае]?|notepad|калькулятор[ае]?|calculator|paint|пейнт[ае]?|проводник[ае]?|браузер[ае]?|(?:microsoft )?edge|эдж[ае]?|(?:google )?chrome|хром[ае]?|firefox|фаерфокс[ае]?|steam|стим[ае]?|(?:microsoft )?(?:word|excel|powerpoint)|ворд[ае]?|эксел[ьяе]|пауэрпоинт[ае]?|telegram|телеграмм?[ае]?|discord|дискорд[ае]?|whatsapp|в[ао]тсап[ае]?|viber|вайбер[ае]?)';
+const appLoc = '(?:блокноте|калькуляторе|дискорде|браузере|хроме|эдже|фаерфоксе|стиме)';
+const appAdj = '(?:уже )?(?:открыт(?:ом|ое|ый|ую|ой)|активн(?:ом|ое|ый|ую|ой)|текущ(?:ем|ее|ий|ую|ей)|запущенн(?:ом|ое|ый|ую|ой)|нов(?:ом|ое|ый|ую|ой)|эт(?:ом|о|от|у|ой)|пуст(?:ом|ое|ой|ую))';
+const appCtx = '(?:' + appAdj + ' ){0,2}(?:(?:окн[еоа]|вкладк[еуи]) )?' + app;
+const editVerb = '(?:добавь|допиши|впиши|припиши|замени|удали|убери|сотри|очисти|исправь|отредактируй|поменяй|напиши|напечатай|введи|набери)';
+const inApp = new RegExp('^(?:в ' + appCtx + '|(?:напиши|напечатай|введи|набери)(?: текст)? в ' + app + '|(?:открой|запусти) ' + app + ')[,: ]+.', 'u');
+const verbInApp = new RegExp('^' + editVerb + '(?: [^,\\r\\n:;!?«»"“”„]{1,40}?)? в ' + appCtx + '(?:$|[,: ]+.)', 'u');
+const droppedInApp = new RegExp('^' + editVerb + ' ' + appLoc + '[,: ]+.', 'u');
 const transfer = new RegExp('^(?:перенеси|скопируй|перепиши|вставь|перемести|сравни|прочитай|возьми) .*(?:из|в|во|на|между|и) (?:окн[аое] )?' + app + '(?![\\p{L}\\p{N}_])', 'u');
 const guide = /^(?:покажи[, ]+(?:мне[, ]+)?где(?: находится)?|где(?: здесь| тут)?(?: находится)?|покажи|подсвети|укажи(?: на)?) (?:кнопк[ау]|надпись|пункт|поле|вкладк[ау]) /u;
+const closeApp = new RegExp('^закрой ' + appCtx + '(?![\\p{L}\\p{N}_])', 'u');
+const openSite = /^открой сайт \S+/u;
+const openInBrowser = /^открой .+? в (?:браузере|хроме|эдже|фаерфоксе|текущей вкладке|этой вкладке|активной вкладке|новой вкладке)(?![\p{L}\p{N}_])/u;
+const webVideoSearch = /^(?:найди|поищи|ищи) (?:на (?:youtube|ютубе|ютюбе)|в браузере)(?![\p{L}\p{N}_])/u;
+const setMode = /^(?:включи|переключи на|перейди в) режим (?:сразу|с проверкой)\s*[.!]*$/u;
+const activeWinCmd = /^(?:сохрани(?: (?:файл|документ))?|отмени(?: последнее)? действие|повтори действие|верни действие|скопируй (?:это|текст|выделенный текст)|вставь (?:сюда|текст|из буфера)|(?:сделай )?на весь экран|полноэкранный режим|выйди из полноэкранного режима|(?:разверни|сверни|восстанови)(?: (?:это|текущее))? окно|восстанови размер окна|закрой (?:текущее|это|активное) окно)\s*[.!]*$/u;
 function localInput(text) {
   if (/^(?:стоп|остановись|останови управление)[.! ]*$/u.test(text)) return true;
   const line = text.replace(/^пожалуйста[,\s]+/u, '');
   const match = prefix.exec(line);
   if (match) {
     const query = line.slice(match[0].length).trim();
-    return !query || Boolean(match[1].trim()) || spoken.test(query) || directInput.test(query) || specialInput(query);
+    return !query || Boolean(match[2].trim()) || spoken.test(query) || directInput.test(query)
+      || inApp.test(query) || specialInput(query);
   }
   if (/^(?:введи меня в курс дела|в окне (?:дома|квартиры|комнаты|поезда))(?![\p{L}\p{N}_])/u.test(line)) return false;
+  if (/^в окне [^,:]{1,200}[,: ]+не (?:найди|нажми|печатай|добавляй|меняй|заменяй|вводи|пиши) /u.test(line)) return false;
   if (/^автозадача(?:[,: ]|$)/u.test(line) || directInput.test(line) || specialInput(line)
       || inApp.test(line) || transfer.test(line) || guide.test(line)
+      || (!line.endsWith('?') && (
+        verbInApp.test(line) || droppedInApp.test(line) || closeApp.test(line)
+        || openSite.test(line) || openInBrowser.test(line) || webVideoSearch.test(line)
+        || setMode.test(line) || activeWinCmd.test(line)
+      ))
       || /^(?:напиши|набери) (?:сюда|здесь|тут|в это поле|в этом поле)[,: ]+/u.test(line)) return true;
   if (!line.startsWith('в окне ')) return false;
   for (const sep of line.slice(7).matchAll(/[,:]\s*|\s+/gu)) {
@@ -224,7 +243,7 @@ export function initPC(bridge, toast) {
 
   async function decide(index) {
     if (!pending) return;
-    const { token, id } = pending;
+    const { token, id, voiceApproval } = pending;
     const persist = index === 0 && !rememberLabel.hidden && remember.checked;
     const input = !inputChoice.hidden && index !== null ? [independent.checked] : [];
     const indices = index !== null && !modes.hidden && auto.checked
@@ -234,6 +253,10 @@ export function initPC(bridge, toast) {
       if (persist ? await bridge().allow_pc_model(token) :
         indices ? await bridge().start_pc_task(token, indices, ...input) :
         await bridge().resolve_pc_review(token, index, ...input)) return;
+      // The same grant can already have been consumed by speech. A concurrent
+      // rejection still stops the action, as does a broken bridge.
+      if (index !== null && voiceApproval === true &&
+          await bridge().pc_review_pending?.(token) === false) return;
     } catch { /* Treat a disconnected bridge like a rejected grant. */ }
     if (active !== id || pending) return;
     stop();
@@ -382,6 +405,10 @@ export function initPC(bridge, toast) {
       const label = windows.length > 1 ? '№' + (i + 1) + ' · ' + visible(name) : visible(name);
       select.add(new Option(label, String(i)));
     });
+    if (Number.isInteger(message.suggestedIndex) &&
+        message.suggestedIndex >= 0 && message.suggestedIndex < windows.length) {
+      select.value = String(message.suggestedIndex);
+    }
     select.disabled = windows.length === 1;
     allow.textContent = chatAction || (cloud ? 'Разрешить для задачи' : 'Выполнить один раз');
     remember.onchange = () => {
@@ -448,6 +475,9 @@ export function initPC(bridge, toast) {
   return {
     get active() { return active; },
     review, stop,
+    dismiss(token) {
+      if (pending && pending.token === token) close();
+    },
     start(id) { active = id; },
     finish(id) {
       if (active !== id) return;

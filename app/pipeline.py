@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from .action_targets import CommandLaunch
 from .contracts import LLMRouter, MemoryStore, STTProvider, TTSProvider
-from .desktop_intents import pc_status
+from .desktop_intents import LaunchUnavailable, pc_status
 from .pc_commands import look_request
 from .dialogue_memory import LocalReply
 from .providers.ru_commands import parse_volume
@@ -217,6 +217,9 @@ async def _prefetch_pcm(blocks):
         await asyncio.gather(task, return_exceptions=True)
 
 
+_NO_ONSET = object()
+
+
 class Pipeline:
     def __init__(self, core: Any, stt: STTProvider, tts: TTSProvider, llm: LLMRouter,
                  memory: MemoryStore, fast_path: Callable = local_action, *, services=None):
@@ -266,7 +269,10 @@ class Pipeline:
                   speak_only: bool = False, transcript=None, recognized_ms=None,
                   thread_id: str | None = None, launch: CommandLaunch | None = None,
                   files: tuple[attachments.Attachment, ...] = (),
-                  pc_cancelled: Callable[[], bool] | None = None) -> Timings:
+                  pc_cancelled: Callable[[], bool] | None = None,
+                  renew_epoch: Callable[[], int | None] | None = None,
+                  review_interrupted: Callable[[int], bool] | None = None,
+                  onset_clarification=_NO_ONSET) -> Timings:
         t = Timings(turn_id, vad_ms=vad_ms)
         started = perf_counter() - ((vad_ms or 0) + (recognized_ms or 0)) / 1000
         phrases = asyncio.Queue(maxsize=4)
@@ -280,6 +286,7 @@ class Pipeline:
         chat_id = self.services.chat_id if self.services else None
         memory_on = self.services is None or self.services.profile["memory"]
         microphone = bool(pcm) or recognized_ms is not None
+        pc_reply_ready = False
         offered_query = None
         search_items = []
         last_rate = 0
@@ -366,17 +373,42 @@ class Pipeline:
                             first_block = False
 
         async def synthesize():
-            nonlocal last_rate
+            nonlocal last_rate, epoch
             blocks = render_blocks()
             if voice in LOCAL:
                 blocks = _prefetch_pcm(blocks)
+            skip_prompt = False
+            epoch_stale = False
             try:
                 async with aclosing(blocks):
                     async for block, rate, phrase in blocks:
+                        if skip_prompt:
+                            if phrase is None:
+                                continue
+                            skip_prompt = False
+                        if phrase is not None and review_interrupted and review_interrupted(epoch):
+                            epoch_stale = True
+                        if epoch_stale:
+                            new_epoch = renew_epoch() if callable(renew_epoch) else self.core.begin_playback()
+                            if new_epoch is None:
+                                raise asyncio.CancelledError
+                            epoch = new_epoch
+                            epoch_stale = False
                         volume = self.services.profile["volume"] if self.services else 100
                         if self.services:
                             block = _gain(block, volume)
                         if not await asyncio.to_thread(self.core.write_pcm, epoch, block, rate):
+                            pc = getattr(self.services, "pc", None)
+                            has_review = getattr(pc, "has_pending_review", None)
+                            if ((callable(has_review) and has_review(thread_id))
+                                    or (review_interrupted and review_interrupted(epoch))):
+                                # Barge-in interrupted a spoken review prompt; keep _review()
+                                # alive for the user's spoken confirmation and renew playback
+                                # epoch on the next phrase.
+                                caption(interrupted=True)
+                                skip_prompt = True
+                                epoch_stale = True
+                                continue
                             raise asyncio.CancelledError
                         # Synthesis may be 1.2 seconds ahead of playback. Publish
                         # only once the audio device accepts the first PCM block.
@@ -426,7 +458,7 @@ class Pipeline:
             return False
 
         async def produce():
-            nonlocal text, launch, offered_query, files, memory_on
+            nonlocal text, launch, offered_query, files, memory_on, pc_reply_ready
             check_thread()
             if mode not in MODES:
                 raise ValueError("Unknown mode")
@@ -452,10 +484,21 @@ class Pipeline:
                         emit("mic.state", running=active, message="Слушаю" if active else "Выключен")
                 check_thread()
             if not text.strip():
+                if microphone:
+                    # VAD may also fire on a brief noise or residual playback.
+                    # Keep the last PC result and any outstanding question intact.
+                    if self.core.capture_running():
+                        emit("mic.state", running=True, message="Не расслышала. Повторите фразу.")
+                    raise asyncio.CancelledError
                 raise ValueError("Empty transcript")
             pc_query = None
             if self.services and not speak_only and not files:
-                _, line = self.services.addressed(text)
+                _, line = self.services.addressed(text, strict=True) if microphone else self.services.addressed(text)
+                if microphone and onset_clarification is not _NO_ONSET:
+                    current = getattr(self.services.pc, "clarification_token", None)
+                    if (callable(current) and current(thread_id) != onset_clarification
+                            and not self.services.voice_stop(line)):
+                        raise asyncio.CancelledError
                 pc_query = self.services.pc_query(line)
                 if isinstance(pc_query, str) and look_request(pc_query) and hasattr(self.services, "inspection_goal"):
                     pc_query = self.services.inspection_goal(pc_query, mode)
@@ -482,21 +525,44 @@ class Pipeline:
                     self._pc_runs += 1
                     if self.avatar_controls:
                         self.emit("avatar.overlay", controls={"active": True})
+                    def speak_review_prompt(prompt_text: str):
+                        if not (microphone and voice in LOCAL and prompt_text and prompt_text.strip()):
+                            return
+                        try:
+                            phrases.put_nowait((prompt_text.strip(), "neutral"))
+                        except asyncio.QueueFull:
+                            pass
                     try:
                         reply = await self.services.pc.run(pc_query, self.services, thread_id, emit,
-                                                           microphone=microphone, pc_cancelled=pc_cancelled)
+                                                           microphone=microphone, pc_cancelled=pc_cancelled,
+                                                           speak_prompt=speak_review_prompt,
+                                                           **({"expected_clarification": onset_clarification}
+                                                              if onset_clarification is not _NO_ONSET else {}))
                     finally:
                         self._pc_runs -= 1
                         if self.avatar_controls:
                             self.emit("avatar.overlay", controls={"active": self.services.pc.active or self._pc_runs > 0})
                 check_thread()
                 answer.append(reply)
-                emit("chat.delta", text=reply, local_preview=True)
+                pending = getattr(getattr(self.services, "pc", None), "has_pending_clarification", None)
+                follow_up = callable(pending) and pending(thread_id) is True
+                emit("chat.delta", text=reply, local_preview=True,
+                     **({"pc_clarification": True} if follow_up else {}))
+                # Only after PCControl has returned AND the result has been
+                # delivered. Cancelling later audio cannot undo that action.
+                pc_reply_ready = (microphone and bool(reply) and not follow_up
+                                  and not isinstance(pc_query, LocalReply))
                 if microphone:
                     spoken = reply if voice in LOCAL and len(reply) < 220 and "\n" not in reply else "Результат в чате."
+                    # Never play an example of the exact approval into the microphone.
+                    spoken = spoken.removesuffix(" Скажите «Да, разрешаю» или «Отмена».")
                     await phrases.put((spoken, "neutral"))
                 phrases.shutdown()
                 return False
+            if self.services and not speak_only:
+                leave = getattr(getattr(self.services, "pc", None), "leave_edit_dialogue", None)
+                if callable(leave):
+                    leave(thread_id)
             screen = None
             explicit = False
             reply = text if speak_only else None
@@ -521,6 +587,8 @@ class Pipeline:
                 if isinstance(reply, CommandLaunch):
                     launch = reply
                     reply = launch.reply
+                elif isinstance(reply, LaunchUnavailable):
+                    emit("warning", message=str(reply))
             if screen is not None and reply is None and not launch:
                 from .assistant_services import AssistantError
                 if (not self.services.screen_current(screen)
@@ -699,7 +767,12 @@ class Pipeline:
             # The consumer can stop before the producer has closed its HTTP stream.
             # Publish the terminal event only when both have settled.
             if t.status == "cancelled":
-                emit("voice.done" if speak_only else "chat.done", text="".join(answer).strip(), cancelled=True)
+                if pc_reply_ready and self.services.thread_id == thread_id:
+                    t.status = "partial_audio"
+                    emit("chat.done", text="".join(answer).strip(), cancelled=False,
+                         audio_interrupted=True, local_preview=True)
+                else:
+                    emit("voice.done" if speak_only else "chat.done", text="".join(answer).strip(), cancelled=True)
             t.elapsed_ms = elapsed(started)
             log.info("turn %s", json.dumps(asdict(t), separators=(",", ":")))
             if re_raise_cancel:

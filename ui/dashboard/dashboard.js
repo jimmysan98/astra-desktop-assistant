@@ -61,6 +61,7 @@ let searchOffer = null;
 const webPrompt = 'найди в интернете ';
 const pendingReplies = new Set();
 const turns = new Map();
+const pendingPCReply = new WeakMap();
 const finishedTurns = new Map();
 
 const stream = new AstraWebSocket({
@@ -820,7 +821,10 @@ function startTurn(id, text, recognized = false, privateRequest = false) {
   turns.set(id, turn);
   activeTurnId = id;
   if (text) {
-    const control = privateRequest || isPCRequest(text);
+    // A reply may contain only the dictated text. Keep it private even
+    // before the asynchronous backend can classify the next typed turn.
+    const control = privateRequest || isPCRequest(text) || (pendingPCReply.get(thread) > performance.now());
+    pendingPCReply.delete(thread);
     if (control) pc.start(id);
     const user = chatArchive.append(thread, 'user', text, recognized ? 'Голосовой ввод' : '', control);
     turn.question = user;
@@ -926,10 +930,11 @@ function finishTurn(id, status = '') {
 
 function handleMessage(message) {
   const { type, id, text } = message;
-  if (type === 'pc.review' || type === 'pc.status') {
+  if (type === 'pc.review' || type === 'pc.review.done' || type === 'pc.status') {
     const turn = turns.get(id);
     if (!turn || turn.stopping || turn.thread !== chatArchive.active || id !== activeTurnId) return;
     if (type === 'pc.review') pc.review(message);
+    else if (type === 'pc.review.done') pc.dismiss?.(message.token);
     else feedback('chat-feedback', message.message);
     return;
   }
@@ -996,6 +1001,9 @@ function handleMessage(message) {
   if (!turn.thread.removed && (text || turn.reply || message.cancelled)) {
     turn.reply ??= chatArchive.append(turn.thread, 'astra', '');
     if (message.local_preview) turn.reply.localPreview = true;
+    if (message.pc_clarification === true && message.local_preview === true && id === activeTurnId) {
+      pendingPCReply.set(turn.thread, performance.now() + 90000);
+    }
     turn.reply.text = type === 'chat.done' ? text : turn.reply.text + text;
     showChatMessage(turn.thread, turn.reply);
   }

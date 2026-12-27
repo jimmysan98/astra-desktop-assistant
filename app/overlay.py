@@ -571,6 +571,7 @@ class DesktopOverlay:
         # Only the identity of the last external foreground window. No
         # titles, screenshots, input events or foreground history.
         self.last_external = None
+        self._external_process = None
 
     def _is_cloaked(self, hwnd) -> bool:
         if not WINDOWS or dwm is None or not hwnd:
@@ -619,7 +620,22 @@ class DesktopOverlay:
         if cls_name == "Windows.UI.Core.CoreWindow":
             if self._process_name(pid.value) in _IGNORED_COREWINDOW_EXES:
                 return
-        self.last_external = (hwnd, tid, pid.value)
+        target = (hwnd, tid, pid.value)
+        if target != self.last_external or getattr(self, "_external_process", None) is None:
+            import psutil
+            try:
+                self._external_process = (target, psutil.Process(pid.value).create_time())
+            except (OSError, psutil.Error):
+                self._external_process = None
+            self.last_external = target
+
+    @property
+    def external_identity(self):
+        target = self.last_external
+        captured = self._external_process
+        if captured and captured[0] == target:
+            return (*target, captured[1])
+        return None
 
     def start(self, window):
         if not WINDOWS or self.thread or getattr(window, "hidden", False):

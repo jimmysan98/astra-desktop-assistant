@@ -1,147 +1,249 @@
-**English** | [Русский / original documentation](README.ru.md)
+<div align="center">
+
+**English** | [Русский](README.ru.md)
+
+<br/>
+
+<img src="ui/assets/logo.svg" alt="Astra Desktop Assistant" width="84" height="84" />
 
 # Astra Desktop Assistant
 
-A Windows AI desktop companion with an animated VRM avatar, voice commands, a configurable AI backend, and desktop automation. Built with Python, a native Rust core, Three.js and WebView2.
+**A Windows AI desktop companion with a live 2.5D / 3D VRM avatar, hands-free voice PC control, local vision (OCR + NanoDet), offline Russian speech, and a native Rust system core.**
 
-**[Download the latest Windows installer](https://github.com/jimmysan98/astra-desktop-assistant/releases/latest)**
+[![Latest Release](https://img.shields.io/github/v/release/jimmysan98/astra-desktop-assistant?style=for-the-badge&color=5cb8e8&label=Release)](https://github.com/jimmysan98/astra-desktop-assistant/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#windows-installation)
+[![Rust Core](https://img.shields.io/badge/Core-Rust%20%2B%20Python%203.13-dea584?style=for-the-badge&logo=rust&logoColor=white)](#architecture)
+[![Offline Speech](https://img.shields.io/badge/Speech-Silero%20%2B%20Vosk%20Offline-7c5cff?style=for-the-badge)](#voice--microphone)
+[![License: MIT](https://img.shields.io/badge/License-MIT-3fb950?style=for-the-badge)](#license)
 
-The interface and voice examples are currently primarily Russian. This English guide describes the existing app; it does not change its language settings.
+<br/>
 
-## Features
+**[⬇️ Download AstraSetup.exe (Windows x64)](https://github.com/jimmysan98/astra-desktop-assistant/releases/latest)** · **[✨ What's New in v1.7.0](#whats-new-in-v170)** · **[🖼️ Screenshots](#screenshots)** · **[🚀 Quick Start](#quick-start)** · **[🇷🇺 Русская документация](README.ru.md)**
 
-- Animated 3D VRM overlay and 2.5D character support, idle motion, gaze tracking and speech lip-sync.
-- Natural-language commands for opening Windows applications, working with windows, typing text, and controlling the mouse or keyboard.
-- Hands-free voice input, local Russian speech recognition (Vosk), Silero VAD and local Silero TTS, with optional cloud voice providers.
-- Screen and window inspection using Windows OCR, local NanoDet object recognition and optional image-capable AI models.
-- Configurable AI backends, chat, local history and memory, a dashboard and visual workflows.
-- Direct, background and reviewed execution modes, with stop controls and confirmation for potentially dangerous actions.
+<br/>
 
-Full assistant functionality depends on the selected provider, local resources and permissions. See [offline guide](docs/OFFLINE.md) and [source setup](SOURCE_SETUP.md) for detailed configuration.
+<img src="docs/screenshots/dashboard-home.png" alt="Astra Desktop Assistant — Home Dashboard" width="100%" />
 
-## Windows installation
+</div>
 
-### Option 1: Ready-made installer (recommended)
+> [!NOTE]
+> The app UI and built-in voice commands are currently primarily in Russian. This English README documents the full application and v1.7.0 capabilities; see [README.ru.md](README.ru.md) for the full Russian guide.
 
-1. Download **`AstraSetup.exe`** from [Releases](https://github.com/jimmysan98/astra-desktop-assistant/releases/latest).
-2. Run the installer and follow the setup wizard. The standalone package includes the application, prebuilt native core, avatars, local vision resources and speech components; you do not need to install Python or Rust separately. An Internet connection may be required during setup.
-3. Launch Astra Assistant from the desktop or Start menu. Uninstall through the standard Windows application settings.
+---
 
-### Option 2: Install from source
+## Highlights
 
-Download the ZIP or clone the repository:
+- **Live Desktop Character Overlay** — interactive 2.5D **Kujira** (walking, taskbar & window seating, poses, gestures) and 3D VRM **White_Haired_Girl** with real-time Web Audio FFT lip-sync, gaze tracking, and custom `.vrm` / portrait import.
+- **Hands-Free Voice & Natural PC Control** — launch apps, open websites & YouTube, control windows, edit Notepad with readback verification, draft/send chat messages, and run multi-step AI desktop tasks without manually selecting a window.
+- **Local-First Speech & Vision** — offline Russian ASR (**Vosk** + **Silero VAD**), offline neural TTS (**Silero TTS v5.6**), and local screen analysis (**Windows OCR** + **NanoDet**). Optional cloud API keys (DeepSeek, Fish Audio, ElevenLabs, Brave Search) are encrypted locally with **Windows DPAPI**.
+- **Native Rust Core (`astra_core`)** — low-latency **WASAPI** audio capture, global hotkeys (`Ctrl+Alt+A`, `Alt+Z`), native Windows tray integration, and real-time **CPU / RAM / GPU** hardware telemetry.
+
+---
+
+## What's New in v1.7.0
+
+- **Universal Windows App Discovery (`pc_app_discovery.py`)** — safe, pure-Python `.lnk` shortcut & `App Paths` registry discovery (zero PowerShell/cmd spawning) with Russian and English aliases (`VS Code`, `Word`, `Excel`, `Telegram`, `Discord`, `Steam`, `Chrome`, `Edge`, `OBS`, `Spotify`, `Obsidian`, `Photoshop`, etc.) and strict chat idiom filtering.
+- **Hands-Free Natural Voice Routing** — speak natural commands directly with the microphone enabled without mandatory wake-word prefixing (toggleable via **«Только по имени»** in the command bar). Supports browser/YouTube search, Discord servers/channels, Steam game launch, Calculator expressions, mode switching, and active window actions.
+- **Verified Voice Notepad Editing (`pc_notepad.py`)** — supports *«Добавь в Блокноте вторую строку»* (insert second line), *«Добавь новую строку»* (append line), and full text replacement with atomic Win11 RichEdit insertion, post-edit document readback verification, and resilience to asynchronous window title updates.
+- **Upgraded Rust Audio Engine (`astra_core`)** — preserves up to **320 ms** pre-roll audio before speech onset (**256 ms** on barge-in) so leading syllables are never clipped, improves AGC and echo-suppression reset, and adds native `set_wake_only` support.
+- **Hardened Voice Confirmation Safety** — binds spoken approvals («да» / «отмена») to the exact active prompt ID, rejects interrogative «да?» as consent, and automatically dismisses the UI review card once approved or cancelled by voice (`pc.review.done`).
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="38%" align="center" valign="top">
+      <img src="docs/screenshots/avatar-kujira-bar.png" alt="Kujira 2.5D Avatar and Floating Command Bar" width="100%" />
+      <br/><sub><b>Floating Kujira 2.5D Avatar</b> — compact command bar and live speech captions right over your desktop</sub>
+    </td>
+    <td width="62%" align="center" valign="top">
+      <img src="docs/screenshots/command-bar-modes.png" alt="Command Bar Execution Modes" width="100%" />
+      <br/><sub><b>Floating Command Bar</b> — instant switching between Direct, Background, and Reviewed modes, wake-word toggle, and AI access controls</sub>
+      <br/><br/>
+      <img src="docs/screenshots/dashboard-desktop.png" alt="Desktop Widgets Dashboard" width="100%" />
+      <br/><sub><b>Desktop Widgets</b> — live Rust Core CPU/RAM/GPU telemetry, weather, tasks, calendar, Obsidian (.md) notes, and media controls</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <table>
+        <tr>
+          <td width="33%" align="center" valign="top">
+            <img src="docs/screenshots/dashboard-character.png" alt="Character Studio" width="100%" />
+            <br/><sub><b>Character Studio</b> — Kujira 2.5D &amp; 3D VRM selector, emotions, taskbar poses, and scale</sub>
+          </td>
+          <td width="33%" align="center" valign="top">
+            <img src="docs/screenshots/dashboard-commands.png" alt="Voice Commands Editor" width="100%" />
+            <br/><sub><b>Voice Commands</b> — custom voice triggers for apps, websites, Steam games, and announcements</sub>
+          </td>
+          <td width="33%" align="center" valign="top">
+            <img src="docs/screenshots/dashboard-voice.png" alt="Voice Studio and WASAPI Microphone" width="100%" />
+            <br/><sub><b>Voice &amp; Microphone Studio</b> — offline Silero v5.6 voices, Fish Audio, ElevenLabs, and WASAPI device meter</sub>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Windows Installation
+
+### Option 1 — Ready-Made Installer (Recommended)
+
+1. Download **`AstraSetup.exe`** from **[Releases](https://github.com/jimmysan98/astra-desktop-assistant/releases/latest)**.
+2. Run `AstraSetup.exe` and follow the setup wizard.
+   - Python and Rust are **not required** — the standalone package bundles the app, prebuilt native `astra_core`, `White_Haired_Girl.vrm`, 2.5D `Kujira`, local `NanoDet` vision, voice packs, `Silero TTS v5.6`, `Silero VAD`, and `Vosk`.
+3. Launch **Astra Assistant** from the Desktop or Start Menu. Uninstall anytime via standard Windows Apps & Features.
+
+### Option 2 — Install from Source
 
 ```powershell
 git clone https://github.com/jimmysan98/astra-desktop-assistant.git
 cd astra-desktop-assistant
+.\install.bat
 ```
 
-Run `install.bat`. It installs Python 3.13 x64, Visual C++ Redistributable and WebView2 where needed; creates `.venv`; installs [streaming dependencies](requirements-streaming.txt); downloads the required speech models with the documented verification step; creates shortcuts; and checks setup. The first setup may take 5–15 minutes and download about 2 GB.
+Or click **Code → Download ZIP**, extract (for example to `C:\Astra`), and double-click **`install.bat`**. It automatically installs Python 3.13 x64, Visual C++ Redistributable, and WebView2 Runtime if missing, creates `.venv`, installs [requirements-streaming.txt](requirements-streaming.txt), downloads SHA-256 verified speech models (Silero TTS v5.6 + Vosk small ru 0.22), creates shortcuts, and runs a self-check.
 
-Launch via the shortcut or [run.bat](run.bat). Use [AstraOffline.bat](AstraOffline.bat) for the source installation's offline profile. The standalone installer has its own offline shortcut. Local speech and commands are distinct from general AI chat, which depends on available local models or the selected provider.
+- Launch: Desktop shortcut or [run.bat](run.bat)
+- Fully offline mode: [AstraOffline.bat](AstraOffline.bat)
+- Uninstall: [uninstall.bat](uninstall.bat) (`uninstall.bat /all` also removes local settings and chat history)
 
-## Quick start
+> [!TIP]
+> **Requirements:** Windows 10/11 x64, ~4 GB free disk space. Re-running `install.bat` is safe and updates dependencies after `git pull`.
 
-Type a command into the field above the avatar («Что сделать в приложении?»). Examples for the existing Russian command interface:
+---
 
-- `Открой Блокнот и напечатай «План на сегодня»` — open Notepad and type “Plan for today.”
-- `Открой YouTube и найди видео про Python` — open YouTube and look for Python videos.
-- `Открой Steam и запусти Dota 2` — open Steam and run Dota 2.
-- `В калькуляторе вычисли 17 умножить на 23` — calculate 17 × 23.
+## Quick Start
 
-For voice commands, enable the microphone on the panel. You can use hands-free operation or choose the name-only mode («Только по имени»). Normal questions receive text or voice replies, without automatically opening applications. Astra asks for clarification when the target is ambiguous and for confirmation before potentially dangerous actions.
+Type a command into the compact bar above the avatar (**«Что сделать в приложении?»**) or enable the microphone and speak naturally — no manual window picking required:
 
-## Controls
+- `Открой Блокнот и напечатай «План на сегодня»` — open Notepad and type text
+- `Добавь в Блокноте вторую строку` — verified voice line insertion in Notepad
+- `Открой YouTube и найди видео про Python` — open YouTube and search
+- `Открой Discord и перейди на сервер Работа в канал общий` — navigate Discord server & channel
+- `Открой Steam и запусти Dota 2` — launch an installed Steam game
+- `В калькуляторе вычисли 17 умножить на 23` — calculate 17 × 23 via Calculator
+
+Ordinary questions in chat or on the bar answer with text and voice without launching apps. Ambiguous targets ask for clarification, and sensitive actions require confirmation.
+
+### Controls & Hotkeys
 
 | Control | Action |
 |---|---|
-| `Ctrl+Alt+A` | Open the command panel; stop an active task |
-| `Alt+Z` | Hide/show the character and panel (fallback: `Alt+Shift+Z`) |
-| Close panel | Collapse it to the star above the character; click the star to restore |
-| «Сразу» → «Чат» | Full chat history, attachments and settings |
-| Esc, stop button, mouse movement or «Стоп» | Stop execution and release held keys |
+| **`Ctrl + Alt + A`** | Open the floating command bar (or stop an active task) |
+| **`Alt + Z`** *(fallback `Alt + Shift + Z`)* | Show or hide the avatar and command bar |
+| **`Esc`**, stop button, mouse movement, or **«Стоп»** | Instantly stop execution and release held keys |
+| **Close (`×`) / Star button** | Collapse bar to a star above the avatar; click star to restore |
+| **«Сразу» → «Чат»** or double-click avatar | Open the full Dashboard, chat history, widgets, and settings |
 
-The microphone can be switched on/off separately.
+### Desktop Execution Modes
 
-## Screen and image understanding
-
-- For one-time screen inspection, ask «Астра, что видишь на экране?» (“Astra, what do you see on the screen?”). Select the monitor from the + menu when using multiple displays.
-- For repeated questions, enable the 10-minute screen mode from + («Режим экрана на 10 минут»). A fresh screenshot is captured for each question, rather than continuously recording between questions. You can stop it at any time.
-- Add images manually through + → «Фото и файлы», drag-and-drop or Ctrl+V. Preview monitor screenshots through + → «Снимок экрана».
-- Screen parsing is local by default. Windows OCR extracts text; [NanoDet](resources/vision/README.md) detects 80 object categories. For detailed image analysis, use a model that supports images, such as [DeepSeek Flash](https://api-docs.deepseek.com/guides/vision/), and enable screenshot sharing when necessary.
-
-Manually attached files in cloud chat are processed for the selected model independently of the screen-sharing toggle. Text-only models may receive recognized text and a local description instead of the image. Screen inspection alone does not grant permission to control the keyboard or mouse. Close confidential content before sharing a screen. See [details and limitations](SOURCE_SETUP.md#файлы-и-снимки-в-чате).
-
-## Desktop automation
-
-- **Direct («Сразу»):** default mode. Works in the last active application or an explicitly named target. If there are several matching windows, switch to the intended one. Moving the mouse or pressing a key interrupts system input.
-- **Background («В фоне»):** interacts with a named window through Windows interfaces without moving the system cursor or using the system clipboard for input. Keep part of the target window visible; do not minimize it. A turquoise pointer or keyboard indicator shows the current target. Switching to the selected window stops the task.
-- **Reviewed («С проверкой»):** choose the window and review the action, action series or permitted transitions before running. Step-by-step mode («По шагам») supports up to five actions in one window with review at each step.
-
-For tasks using an AI model, choose the provider and model in settings and configure your own key when required. Before sending data, review which windows and content are approved. The documented task limit is eight windows, 50 steps or ten minutes. Newly opened windows are not automatically approved. Before acting, the assistant rechecks the window; use review mode for important tasks. Cloud models can make mistakes.
-
-Background input supports common buttons, scrolling, text fields, navigation and selection in standard editors. Password fields, right-click, clipboard shortcuts and application shortcuts such as Ctrl+F are not supported in background mode. If background input fails, it stops; switch to Direct mode if appropriate.
-
-| Action | Example Russian command |
+| Mode | Behavior |
 |---|---|
-| Switch application | «Переключись на Блокнот» |
-| Click | «Кликни здесь» |
-| Type | «В окне Блокнот напечатай Привет» |
-| Scroll | «Прокрути вниз» |
-| Press key | «Астра, нажми клавишу Ввод» |
-| Inspect a window without controlling it | «Что видишь в окне Блокнот?» |
-| Read selected text | «Астра, посмотри, что я выделил» |
-| Find visible text via OCR | «Покажи, где кнопка Поиск» |
+| **Direct (`Сразу`)** *(default)* | Targets the last active app or the explicitly named window. Moving the mouse, pressing a key, or pressing `Esc` immediately stops system input. |
+| **Background (`В фоне`)** | Interacts via Windows UI Automation without moving your system cursor or touching the clipboard, so you can keep working in another window. |
+| **Reviewed (`С проверкой`)** | Opens a window picker and action preview before execution, including step-by-step confirmation (**«По шагам»**). |
 
-Coordinates refer to pixels measured from the upper-left of the visible window area. Quote literal text to prevent command-like words from being interpreted as actions. The documented local action sequence supports 2–12 commands; review the steps before sending them.
+---
 
-## Messages in an open chat
+## Screen Vision & Voice
 
-Use + → «Мессенджер» with the intended chat open and its input field visible. Select draft, replace, clear, send, edit or delete your own message, then review the command and the recipient. The app supports accessible messaging controls and a single line of up to 1,000 characters. Send operations require confirmation; ambiguous edits stop. Astra does not select “delete for everyone.” Appearance in a chat does not guarantee delivery.
+### Screen & Image Understanding
 
-## Microphone and voice
+- **One-shot inspection:** ask *«Астра, что видишь на экране?»* or *«Что за ошибка на экране?»* (choose display in the `+` menu for multi-monitor setups).
+- **10-minute screen mode:** `+ → Режим экрана на 10 минут` captures a fresh frame on each question without background recording. Stop anytime via **«Выключить»** or *«Астра, выключи режим экрана»*.
+- **Files & images:** drag-and-drop images, PDF, DOCX, CSV, or code files into chat, or paste screenshots with `Ctrl+V`.
 
-Under Settings → Voice interaction («Голосовое общение»), refresh the devices, select a microphone and save the profile. After reconnecting hardware, refresh again. Vosk can recognize speech locally while you are talking, then executes the command at the end of the phrase. Adjust the end-of-phrase pause if needed. “Стоп” cancels unfinished voice-driven actions too.
+By default, screen inspection runs **locally** using Windows OCR and [NanoDet](resources/vision/README.md) (80 object classes). For rich visual understanding, configure an image-capable model (such as [DeepSeek Flash](https://api-docs.deepseek.com/guides/vision/)) and explicitly opt in to screen image sharing in the `+` menu. See [SOURCE_SETUP.md](SOURCE_SETUP.md#файлы-и-снимки-в-чате).
 
-## Build and development
+### Voice & Microphone
 
-Windows 10/11 x64; allow approximately 4 GB of free disk space and Internet access during installation. To build the installer from source:
+- **WASAPI Input:** open **Settings → Voice interaction («Голосовое общение»)**, refresh devices, select your microphone, and save. Local **Vosk** decodes speech incrementally and executes commands right after end-of-phrase silence.
+- **3-Tier Speech Synthesis:**
+  1. **Offline Local:** **Silero TTS v5.6** (5 Russian voices) + bundled prompt bank and voice packs.
+  2. **Optional Cloud Studios:** **Fish Audio** and **ElevenLabs** (using your own API key).
+  3. **Fallback:** Microsoft `edge-tts` and Windows SAPI.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1
+See [docs/OFFLINE.md](docs/OFFLINE.md) for offline voice details.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph UI["Frontend (WebView2 / Edge Chromium)"]
+        A["2.5D Kujira / 3D VRM Overlay<br/>Three.js · @pixiv/three-vrm · Web Audio Lipsync"]
+        B["Floating Command Bar (bar.html)<br/>Hands-free · Direct / Background / Reviewed"]
+        C["Neumorphic Dashboard (dashboard.html)<br/>Chat · Widgets · Commands · Workshop · Studios"]
+    end
+
+    subgraph PY["Orchestration Layer (Python 3.13 + pywebview)"]
+        D["Bridge & Runtime<br/>WebSocket RPC · Windows DPAPI · Profiles"]
+        E["PC Control & App Discovery<br/>UI Automation · Win32 Input · Notepad Readback"]
+        F["Speech & Vision Pipeline<br/>Vosk · Silero VAD/TTS · Windows OCR · NanoDet"]
+    end
+
+    subgraph RUST["Native Core (Rust · astra_core.pyd)"]
+        G["WASAPI Audio Engine<br/>320ms Pre-roll · AGC · Wake-only"]
+        H["Win32 System Services<br/>Global Hotkeys · Tray · CPU/RAM/GPU Telemetry"]
+    end
+
+    UI <--> D
+    D <--> E
+    D <--> F
+    E <--> H
+    F <--> G
+    D <--> H
 ```
 
-Use [scripts/build_core.ps1](scripts/build_core.ps1) to rebuild the Rust core when needed. The standard setup includes a prebuilt `core/astra_core.pyd`.
+<details>
+<summary><b>🛠️ Developer Guide: Building, Testing & Privacy</b></summary>
 
-- [SOURCE_SETUP.md](SOURCE_SETUP.md) — detailed source configuration, commands and features.
-- [docs/OFFLINE.md](docs/OFFLINE.md) — voice and offline modes.
-- [README.ru.md](README.ru.md) — original Russian guide and detailed English architecture, directory tree, test suite and technical reference.
-- [TEST_INFRA.md](TEST_INFRA.md) and [TEST_READY.md](TEST_READY.md) — existing test plans.
-- [Avatar credits](ui/avatar/assets/characters/CREDITS.md) — bundled character credits.
+<br/>
 
-### Architecture overview
+### Build from Source
 
-| Component | Technology |
-|---|---|
-| Native core (`core/`) | Rust, Win32, PyO3, WASAPI, telemetry and hotkeys |
-| Application (`app/`) | Python, pywebview, window orchestration, RPC, voice and workflow engine |
-| Avatar (`ui/avatar/`) | Three.js, VRM, Web Audio lip-sync |
-| Dashboard (`ui/dashboard/`) | HTML, CSS, JavaScript, workflow editor |
-| Packaging (`scripts/`) | Windows build scripts and Inno Setup |
-| Verification (`tests/`) | Python and native tests |
+```powershell
+# Rebuild native Rust core and sync prebuilt core\astra_core.pyd
+.\scripts\build_streaming.ps1 -PythonExe .\.venv\Scripts\python.exe -SyncPrebuilt
 
-## Privacy and troubleshooting
+# Build standalone Windows installer (dist\installer\AstraSetup.exe, requires Inno Setup 6)
+powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1
 
-Cloud provider keys (including DeepSeek, Fish Audio, ElevenLabs and Brave Search) are configured by each user. The app documents use of Windows DPAPI for local credential storage. Settings, chats and memory are stored under `%USERPROFILE%\.astra_assistant`, not in this repository. Do not enter your keys into GitHub Issues or logs.
+# Run environment diagnostics and verification tests
+.\.venv\Scripts\python.exe -X utf8 run_astra.py --check
+.\.venv\Scripts\python.exe -m pytest tests\test_universal_app_discovery.py tests\test_notepad_verified.py tests\test_pc_live.py -q
+node --test tests\test_notepad_voice_ui.mjs tests\test_voice_review_ui.mjs
+```
 
-`uninstall.bat` removes source-install dependencies, models and shortcuts; `uninstall.bat /all` also removes local settings and chat history. Avoid the latter unless you intend to delete those records.
+### Privacy & Local Storage
+
+Cloud provider keys (DeepSeek, Fish Audio, ElevenLabs, Brave Search) are never committed to the repository. Each user enters their own keys in app settings, encrypted locally via **Windows DPAPI**. Settings, chats, and memory live under `%USERPROFILE%\.astra_assistant`.
+
+### Additional Docs
+
+- [README.ru.md](README.ru.md) — full Russian documentation & command tables
+- [SOURCE_SETUP.md](SOURCE_SETUP.md) — detailed source configuration, commands, and screen/file limits
+- [docs/OFFLINE.md](docs/OFFLINE.md) — offline speech and voice packs
+- [TEST_INFRA.md](TEST_INFRA.md) & [TEST_READY.md](TEST_READY.md) — verification plans
+- [Avatar credits](ui/avatar/assets/characters/CREDITS.md) — bundled character attribution
+
+</details>
+
+---
 
 ## License
 
 The original Astra project code and documentation that the project copyright holder can license are available under the [MIT License](LICENSE).
 
-Third-party libraries, models, artwork, avatars, voices, and other bundled assets are **not** relicensed by this file; their own licenses and permissions govern their use. The Kujira character resources are identified as CC BY-NC-SA 4.0 in the [avatar credits](ui/avatar/assets/characters/CREDITS.md). The MIT license does not grant distribution or commercial-use rights for `White_Haired_Girl.vrm` or other third-party characters. Review the respective terms and obtain any required permissions before redistributing assets or the packaged application.
+Third-party libraries, models, artwork, avatars, voices, and other bundled assets are **not** relicensed by this file; their own licenses and permissions govern their use. The Kujira character resources are identified as **CC BY-NC-SA 4.0** in the [avatar credits](ui/avatar/assets/characters/CREDITS.md). The MIT license does not grant distribution or commercial-use rights for `White_Haired_Girl.vrm` or other third-party characters. Review the respective terms and obtain any required permissions before redistributing assets or the packaged application.
 
 ## Feedback
 
-This is a developing project. Please report reproducible issues and suggestions through [GitHub Issues](https://github.com/jimmysan98/astra-desktop-assistant/issues). For a bug report, include Windows version, Astra version, steps to reproduce and relevant non-sensitive logs. If you find Astra useful, a star is welcome.
+Please report reproducible issues and suggestions via [GitHub Issues](https://github.com/jimmysan98/astra-desktop-assistant/issues) (include Windows version, Astra version, steps to reproduce, and non-sensitive logs). If you find Astra useful, consider giving the project a star!

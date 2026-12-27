@@ -42,17 +42,18 @@ class Runtime:
         from .inference import LocalInference
         idle_seconds = max(1, int(os.getenv("ASTRA_IDLE_SECONDS", "60")))
         self.local = LocalInference(idle_seconds=idle_seconds)
-        from .voice_access import VoiceAccess, VoiceRouter
+        from .voice_access import VoiceAccess, VoiceRouter, sync_wake_only
         self.access = VoiceAccess()
         memory = SQLiteMemory()
         stt, tts = self.local, VoiceRouter(self.local, self.access)
         from .assistant_services import AssistantServices
         self.services = AssistantServices()
+        self.local.keep_warm = lambda: self.core.capture_running() and self.services.profile["volume"] > 0
         if hasattr(self.core, "set_speech_pause"):
             self.core.set_speech_pause(self.services.profile["pause_ms"])
+        sync_wake_only(self.core, self.services.profile["wake_only"])
         if not self.native:
             self.core.microphone = self.services.profile["microphone"]
-            self.core.wake_only = self.services.profile["wake_only"]
         self.pipeline = Pipeline(self.core, stt, tts, self.services, memory,
                                  fast_path=self.services.action, services=self.services)
         self.token = secrets.token_urlsafe(32)
@@ -147,8 +148,8 @@ class Runtime:
         if not self.tasks and not self.exit.is_set():
             self.loop.create_task(asyncio.to_thread(self.core.release_output, self.epoch))
 
-    def _cancel(self):
-        self.services.pc.stop()
+    def _cancel(self, *, next_turn=False):
+        self._interrupt_pc(next_turn)
         if self.epoch is not None:
             self.core.cancel_playback(self.epoch)
         if self.turn and not self.turn.done() and not self.turn.cancelling():
@@ -217,8 +218,16 @@ class Runtime:
             with suppress(RuntimeError):
                 loop.call_soon_threadsafe(cancel_all)
 
-    def stop_pc(self):
-        """Explicit user Stop: halt active PC work and revoke accepted queued PC turns."""
+    def _interrupt_pc(self, next_turn):
+        # A new utterance cancels a running action and its review, but the
+        # utterance itself may contain the answer to a question we just asked.
+        pc = self.services.pc
+        if next_turn and hasattr(pc, "interrupt"):
+            return pc.interrupt()
+        return pc.stop()
+
+    def stop_pc(self, *, next_turn=False):
+        """Fence active and queued work. Explicit Stop also forgets dialogue state."""
         state = self._pc_state()
         with state["lock"]:
             state["seq"] += 1
@@ -232,7 +241,7 @@ class Runtime:
             starting = [tid for tid, sseq in state["starting"].items() if sseq < stop_seq]
             for tid in starting:
                 state["starting"].pop(tid, None)
-        stopped = bool(self.services.pc.stop())
+        stopped = bool(self._interrupt_pc(next_turn))
         if pending:
             self._cancel_pc_tasks(pending)
         return bool(stopped or queued or pending or starting)
@@ -268,8 +277,105 @@ class Runtime:
                 if not self.loop.is_closed():
                     raise
 
+    def _has_pending_review(self, thread_id=None):
+        pc = getattr(getattr(self, "services", None), "pc", None)
+        check = getattr(pc, "has_pending_review", None)
+        return callable(check) and bool(check(thread_id))
+
+    def _clarification_token(self, thread_id):
+        current = getattr(getattr(self.services, "pc", None), "clarification_token", None)
+        return current(thread_id) if callable(current) else None
+
+    def _renew_playback_epoch(self, turn_id):
+        if self.turn_id != turn_id:
+            return None
+        self.epoch = self.core.begin_playback()
+        return self.epoch
+
+    async def _resolve_voice_review(self, msg, pcm, generation):
+        thread_id = msg.get("thread_id", self.services.thread_id)
+        token = msg.get("review_token")
+        if (generation != self._listening_generation or not self.core.capture_running()
+                or thread_id != self.services.thread_id or not token):
+            return
+        started = perf_counter()
+        text = msg.get("text", "")
+        if not text and pcm:
+            self.pipeline.emit("mic.state", running=True, message="Распознаю речь…")
+            try:
+                transcript = msg.get("transcript")
+                if transcript is None:
+                    text = await self.local.transcribe(pcm, 16000)
+                else:
+                    try:
+                        text = await asyncio.wrap_future(transcript)
+                    except Exception:
+                        text = await self.local.transcribe(pcm, 16000)
+            except Exception:
+                if generation == self._listening_generation and self.core.capture_running():
+                    self.pipeline.emit("mic.state", running=True, message="Не удалось распознать речь")
+                return
+            finally:
+                if generation == self._listening_generation and self.core.capture_running():
+                    self.pipeline.emit("mic.state", running=True, message="Слушаю")
+        if (generation != self._listening_generation or not self.core.capture_running()
+                or thread_id != self.services.thread_id or not (text or "").strip()):
+            return
+        strict_called, line = self.services.review_address(text)
+        if not strict_called and self.services._addressed_other_assistant(text):
+            return
+        if (token != self.services.pc.review_token(thread_id)
+                or msg.get("pc_stop_seq") != self._pc_stop_seq()):
+            # A click can consume the prompt while "stop" is being spoken.
+            # Never approve a later prompt, but still stop the current action.
+            if self.services.voice_stop(line):
+                self.stop_pc()
+            return
+        wake_only = bool(self.services.profile.get("wake_only", False))
+        outcome = self.services.pc.try_voice_resolve_review(
+            thread_id, line, allow_approve=(not wake_only or strict_called) and msg["review_at_onset"],
+            expected_token=token,
+        )
+        if outcome is not None:
+            status_map = {
+                "approved": "Подтверждено голосом.",
+                "remembered": "Разрешено и запомнено голосом.",
+                "started": "Автозадача подтверждена голосом.",
+                "denied": "Отменено голосом.",
+            }
+            if self.turn_id:
+                self.pipeline.emit("pc.status", id=self.turn_id, message=status_map.get(outcome, "Подтверждено голосом."))
+            return
+        if token != self.services.pc.review_token(thread_id):
+            return
+        if not self.services.accepts_speech(text):
+            if wake_only and self.core.capture_running():
+                self.pipeline.emit("mic.state", running=True, message="Жду обращения по имени",
+                                   wake_name=self.services.profile["wake_name"])
+            return
+        if self.services.voice_stop(line):
+            self.stop_pc()
+            return
+        if not self.services.replaces_review(line):
+            self.pipeline.emit("mic.state", running=True, message="Ожидаю подтверждения или отмены.")
+            return
+        # Only a distinct new request is allowed to supersede the review.
+        self.stop_pc(next_turn=True)
+        stt_ms = msg.get("stt_ms")
+        if stt_ms is None:
+            stt_ms = round((perf_counter() - started) * 1000, 3)
+        self.handle({
+            "type": "speech",
+            "text": text,
+            "thread_id": thread_id,
+            "vad_ms": msg.get("vad_ms"),
+            "stt_ms": stt_ms,
+            "pc_stop_seq": self._pc_stop_seq(),
+        }, b"")
+
     async def _recognize_address(self, msg, pcm, generation):
         thread_id = msg.get("thread_id", self.services.thread_id)
+        pc_revision = msg.get("pc_revision", getattr(self.services, "pc_revision", None))
         if (generation != self._listening_generation or not self.core.capture_running()
                 or thread_id != self.services.thread_id):
             return
@@ -294,6 +400,9 @@ class Runtime:
             self.pipeline.emit("mic.state", running=True, message="Слушаю")
             self.handle({"type": "speech", "text": text, "thread_id": thread_id, "vad_ms": msg.get("vad_ms"),
                          "stt_ms": round((perf_counter() - started)*1000, 3),
+                         "onset_review": msg.get("onset_review"),
+                         "onset_clarification": msg.get("onset_clarification"),
+                         "pc_revision": pc_revision,
                          "pc_stop_seq": msg.get("pc_stop_seq", self._pc_stop_seq())}, b"")
         except Exception:
             if generation == self._listening_generation and self.core.capture_running():
@@ -333,23 +442,34 @@ class Runtime:
                     state["queued"].pop(tid, None)
             return
         kind = msg["type"]
-        if kind in {"speech.start", "mic.level", "speech"} and "stream_id" in msg:
-            if (not self.native or msg["stream_id"] != self._listening_generation
+        if kind in {"speech.start", "mic.level", "speech", "barge_in"} and "stream_id" in msg:
+            if (msg["stream_id"] != self._listening_generation
                     or not self.core.capture_running()):
                 return
             # Native read_event() attaches a PCM delta to a meter tick. Never
             # forward these bytes, speculative words or stream IDs to a WebView.
-            msg = self._feed_live_speech(kind, msg, pcm)
+            if self.native and getattr(self, "_streaming_stt", True):
+                msg = self._feed_live_speech(kind, msg, pcm)
         if kind in {"tray", "hotkey"}:
             self.loop.run_in_executor(None, self.on_system_event, kind)
         elif kind == "speech.start":
             # A stop during dictation also revokes the as-yet unrecognized
             # PC command. Account only for our own interruption below.
             seq = self._pc_stop_seq()
-            # In name-only mode wait for _recognize_address to distinguish
-            # an addressed interruption from another person's conversation.
-            if not self.services.profile.get("wake_only", False):
-                self.stop_pc()
+            review_id = getattr(self.services, "thread_id", None)
+            self._speech_clarification_token = self._clarification_token(review_id)
+            self._speech_pc_revision = getattr(self.services, "pc_revision", None)
+            self._speech_review_token = (self.services.pc.review_token(review_id)
+                                         if self._has_pending_review(review_id) else None)
+            # Keep an active _review() alive so the user can approve, select a
+            # window, or cancel by voice; in wake-only mode wait for address check.
+            if (not self.services.profile.get("wake_only", False)
+                    and not self._has_pending_review(getattr(self.services, "thread_id", None))):
+                self.stop_pc(next_turn=True)
+                # A cold synthesizer may not have submitted its first block yet.
+                # Revoke its output now so it cannot talk over the new utterance.
+                if getattr(self, "epoch", None) is not None and self.turn and not self.turn.done():
+                    self.core.cancel_playback(self.epoch)
                 seq = self._pc_stop_seq()
             self._speech_pc_seq = seq
             self._prime_mic()
@@ -374,7 +494,12 @@ class Runtime:
                 self._cancel()
         elif kind == "barge_in":
             if self.epoch == msg.get("epoch") and not self.services.profile["wake_only"]:
-                self._cancel()
+                if self._has_pending_review(getattr(self.services, "thread_id", None)):
+                    # Even if the last prompt block has already been queued, its
+                    # epoch was cancelled in the audio engine. Renew for the reply.
+                    self._interrupted_review_epoch = self.epoch
+                else:
+                    self._cancel(next_turn=True)
         elif kind in {"chat.send", "speech", "speak"}:
             turn_id = msg.get("id") or uuid.uuid4().hex
             state = self._pc_state()
@@ -390,10 +515,19 @@ class Runtime:
             text = msg.get("text", "")
             is_pc = self._is_pc_message(kind, text, files)
             pc_stop_seq = msg.get("pc_stop_seq", current_pc_seq)
+            onset_review = msg.get("onset_review")
+            onset_clarification = msg.get("onset_clarification")
+            pc_revision = msg.get("pc_revision", getattr(self.services, "pc_revision", None))
+            start_seq = None
             if kind == "speech" and "pc_stop_seq" not in msg:
                 start_seq = getattr(self, "_speech_pc_seq", None)
                 self._speech_pc_seq = None
                 if start_seq is not None:
+                    pc_revision = getattr(self, "_speech_pc_revision", pc_revision)
+                    onset_review = getattr(self, "_speech_review_token", None)
+                    onset_clarification = getattr(self, "_speech_clarification_token", None)
+                    self._speech_review_token = None
+                    self._speech_clarification_token = None
                     pc_stop_seq = min(start_seq, current_pc_seq)
             done_emitted = False
 
@@ -417,17 +551,33 @@ class Runtime:
                 return
             if self._recognition and not self._recognition.done() and self._recognition is not asyncio.current_task():
                 self._recognition.cancel()
+            if kind == "speech" and (onset_review or self._has_pending_review(thread_id)):
+                token = onset_review or self.services.pc.review_token(thread_id)
+                # A new unrelated utterance may replace a manual review. Its
+                # contents cannot approve a review that opened during speech.
+                review_at_onset = onset_review is not None and onset_review == token
+                self._recognition_seq = pc_stop_seq
+                self._recognition = self.loop.create_task(self._resolve_voice_review(
+                    {**msg, "thread_id": thread_id, "pc_stop_seq": pc_stop_seq, "review_token": token,
+                     "review_at_onset": review_at_onset},
+                    pcm, self._listening_generation))
+                self.tasks.add(self._recognition)
+                self._recognition.add_done_callback(self._turn_finished)
+                return
             if kind == "speech" and pcm and self.services.profile["wake_only"]:
                 self._recognition_seq = pc_stop_seq
                 self._recognition = self.loop.create_task(self._recognize_address(
-                    {**msg, "thread_id": thread_id, "pc_stop_seq": pc_stop_seq}, pcm, self._listening_generation))
+                    {**msg, "thread_id": thread_id, "pc_stop_seq": pc_stop_seq,
+                     "onset_review": onset_review, "onset_clarification": onset_clarification,
+                     "pc_revision": pc_revision},
+                    pcm, self._listening_generation))
                 self.tasks.add(self._recognition)
                 self._recognition.add_done_callback(self._turn_finished)
                 return
             if self._output_idle:
                 self._output_idle.cancel()
                 self._output_idle = None
-            self._cancel()
+            self._cancel(next_turn=not speak_only and not files)
             current = asyncio.current_task()
             previous = tuple(
                 task for task in self.tasks
@@ -476,7 +626,12 @@ class Runtime:
                         vad_ms=msg.get("vad_ms"), mode=msg.get("mode", config.mode),
                         voice=voice, speak_only=speak_only,
                         launch=msg.get("launch") if speak_only else None,
-                        pc_cancelled=lambda: self._pc_stop_cancelled(pc_stop_seq),
+                        pc_cancelled=lambda: (self._pc_stop_cancelled(pc_stop_seq)
+                                              or pc_revision != getattr(self.services, "pc_revision", None)),
+                        renew_epoch=lambda: self._renew_playback_epoch(turn_id),
+                        **({"onset_clarification": onset_clarification,
+                            "review_interrupted": lambda e: getattr(self, "_interrupted_review_epoch", None) == e}
+                           if kind == "speech" else {}),
                         **({"files": files} if files else {}),
                     )
                 finally:
@@ -545,6 +700,12 @@ class Runtime:
 
     def _stop_listening(self, turn):
         self._speech_pc_seq = None
+        self._speech_review_token = None
+        self._speech_clarification_token = None
+        # A new capture session must not approve a previous speaker's request.
+        leave = getattr(getattr(self.services, "pc", None), "leave_edit_dialogue", None)
+        if callable(leave):
+            leave(self.services.thread_id, voice_only=True)
         self._close_live_speech()
         if self._recognition and not self._recognition.done():
             self._recognition.cancel()
@@ -585,16 +746,22 @@ class Runtime:
                     # A live switch is tested before committing the new profile.
                     name = self.services.profile["microphone"] if microphone is None else microphone
                     from .live_stt import use_live_vosk
-                    if getattr(self.core, "LIVE_STT", False) is True and use_live_vosk():
+                    self._streaming_stt = getattr(self.core, "LIVE_STT", False) is True and use_live_vosk()
+                    if getattr(self.core, "LIVE_STT", False) is True:
                         self.core.configure_capture(str(model), wake, name, self._listening_generation)
                     else:
                         self.core.configure_capture(str(model), wake, name)
+                elif getattr(self.core, "CAPTURE_GENERATIONS", False) is True:
+                    self.core.configure_capture(str(model), wake, stream_id=self._listening_generation)
                 else:
                     self.core.configure_capture(str(model), wake)
                 if self.core.start_audio_capture():
                     if self._closing.is_set():
                         self.core.stop_audio_capture()
                         return False
+                    live_desktop = getattr(getattr(self.services, "pc", None), "live", None)
+                    if live_desktop is not None:
+                        live_desktop.hands_free = not self.services.profile.get("wake_only", False)
                     if self.native:
                         self.loop.call_soon_threadsafe(self._prime_mic)
                     self.pipeline.emit("mic.state", running=True, message="Слушаю")

@@ -25,6 +25,15 @@ PROMPTS = {"Готово.": "done", "Слушаю.": "ready", "Привет!": "
 SERVICES = {"fish": "ASTRA_FISH_KEY", "elevenlabs": "ASTRA_ELEVENLABS_KEY"}
 
 
+def sync_wake_only(core, enabled):
+    """Keep playback interruption policy in sync with the chosen speech mode."""
+    setter = getattr(core, "set_wake_only", None)
+    if callable(setter):
+        setter(enabled)
+    elif hasattr(core, "wake_only"):
+        core.wake_only = enabled
+
+
 def split_voice(voice):
     if voice in LOCAL:
         return "local", voice

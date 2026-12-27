@@ -40,7 +40,7 @@ class _MouseOrigin(ct.Structure):
                 ("time", wt.DWORD), ("tag", ct.c_size_t)]
 
 
-_KEY = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "f5": 0x74, "enter": 13, "tab": 9, "escape": 27, "space": 32,
+_KEY = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "f5": 0x74, "f11": 0x7A, "enter": 13, "tab": 9, "escape": 27, "space": 32,
         "backspace": 8, "delete": 46, "home": 36, "end": 35, "pageup": 33,
         "pagedown": 34, "left": 37, "up": 38, "right": 39, "down": 40}
 _GUARD_ERROR = "Контроль вмешательства недоступен. Управление ПК остановлено."

@@ -257,28 +257,29 @@ def test_activate_plans(query, expected_app):
 
 
 @pytest.mark.parametrize("query,expected_url,lead_key,active_app,expected_app", [
-    ("открой ютуб", "https://www.youtube.com", "l", "msedge.exe", None),
-    ("открой ютуб", "https://www.youtube.com", "l", "notepad.exe", "браузер"),
-    ("открой гугл", "https://www.google.com", "l", "chrome.exe", None),
-    ("зайди на github.com", "https://github.com", "l", "chrome.exe", None),
-    ("открой гитхаб", "https://github.com", "l", None, "браузер"),
-    ("открой википедия", "https://ru.wikipedia.org", "l", "chrome.exe", None),
-    ("открой яндекс", "https://ya.ru", "l", "chrome.exe", None),
-    ("открой твич", "https://www.twitch.tv", "l", "chrome.exe", None),
-    ("открой реддит", "https://www.reddit.com", "l", "chrome.exe", None),
-    ("открой вконтакте", "https://vk.com", "l", "chrome.exe", None),
-    ("открой вк", "https://vk.com", "l", "chrome.exe", None),
-    ("открой чатгпт", "https://chatgpt.com", "l", "chrome.exe", None),
-    ("открой веб телеграм", "https://web.telegram.org", "l", "chrome.exe", None),
-    ("перейди на example.com", "https://example.com", "l", "msedge.exe", None),
-    ("открой сайт example.org/docs", "https://example.org/docs", "l", "msedge.exe", None),
-    ("открой http://127.0.0.1:8123/page", "http://127.0.0.1:8123/page", "l", "msedge.exe", None),
-    ("открой localhost:3000/app", "http://localhost:3000/app", "l", "msedge.exe", None),
+    ("открой ютуб", "https://www.youtube.com", "t", "msedge.exe", None),
+    ("открой ютуб", "https://www.youtube.com", "t", "notepad.exe", "браузер"),
+    ("открой гугл", "https://www.google.com", "t", "chrome.exe", None),
+    ("зайди на github.com", "https://github.com", "t", "chrome.exe", None),
+    ("открой гитхаб", "https://github.com", "t", None, "браузер"),
+    ("открой википедия", "https://ru.wikipedia.org", "t", "chrome.exe", None),
+    ("открой яндекс", "https://ya.ru", "t", "chrome.exe", None),
+    ("открой твич", "https://www.twitch.tv", "t", "chrome.exe", None),
+    ("открой реддит", "https://www.reddit.com", "t", "chrome.exe", None),
+    ("открой вконтакте", "https://vk.com", "t", "chrome.exe", None),
+    ("открой вк", "https://vk.com", "t", "chrome.exe", None),
+    ("открой чатгпт", "https://chatgpt.com", "t", "chrome.exe", None),
+    ("открой веб телеграм", "https://web.telegram.org", "t", "chrome.exe", None),
+    ("перейди на example.com", "https://example.com", "t", "msedge.exe", None),
+    ("открой сайт example.org/docs", "https://example.org/docs", "t", "msedge.exe", None),
+    ("открой http://127.0.0.1:8123/page", "http://127.0.0.1:8123/page", "t", "msedge.exe", None),
+    ("открой localhost:3000/app", "http://localhost:3000/app", "t", "msedge.exe", None),
     ("открой в новой вкладке youtube", "https://www.youtube.com", "t", "msedge.exe", None),
     ("открой youtube в новой вкладке", "https://www.youtube.com", "t", "msedge.exe", None),
-    ("в браузере открой github.com", "https://github.com", "l", "notepad.exe", "браузер"),
-    ("в хроме открой ютуб", "https://www.youtube.com", "l", "msedge.exe", "chrome"),
-    ("открой в браузере ютуб", "https://www.youtube.com", "l", "notepad.exe", "браузер"),
+    ("в браузере открой github.com", "https://github.com", "t", "notepad.exe", "браузер"),
+    ("в хроме открой ютуб", "https://www.youtube.com", "t", "msedge.exe", "chrome"),
+    ("открой в браузере ютуб", "https://www.youtube.com", "t", "notepad.exe", "браузер"),
+    ("открой example.com в текущей вкладке", "https://example.com", "l", "msedge.exe", None),
 ])
 def test_browser_url_plans(query, expected_url, lead_key, active_app, expected_app):
     plan = parse_app_plan(query, active_app=active_app)
@@ -287,6 +288,7 @@ def test_browser_url_plans(query, expected_url, lead_key, active_app, expected_a
     assert plan.url == expected_url
     assert plan.app == expected_app
     assert plan.allow_title_change is True
+    assert plan.open_in_new_tab is (lead_key == "t")
     assert plan.confirm is False
     assert plan.actions == (
         {"action": "key", "keys": ["ctrl", lead_key]},

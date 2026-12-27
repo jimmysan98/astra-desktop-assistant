@@ -7,7 +7,7 @@ import threading
 import uuid
 
 from .pc_live import LiveDesktop
-from .voice_access import offline
+from .voice_access import offline, sync_wake_only
 
 
 class CommandBar:
@@ -45,7 +45,11 @@ class CommandBar:
         self._manager.overlay._schedule()
 
     def _bind(self, runtime):
-        runtime.services.pc.live = LiveDesktop(lambda: self._manager.overlay.last_external,
+        def last_window():
+            overlay = self._manager.overlay
+            return getattr(overlay, "external_identity", overlay.last_external)
+
+        runtime.services.pc.live = LiveDesktop(last_window,
                                                 getattr(self._manager.overlay, "make_room", None),
                                                 self._offer_permission)
         runtime.pipeline.command_bar = self._event
@@ -108,8 +112,11 @@ class CommandBar:
                 self._id, self._message = tid, "Выполняю…"
             elif event in ("pc.status", "pc.review"):
                 self._id = tid
-                self._message = ("Жду подтверждения в чате" if event == "pc.review"
-                                 else data.get("message", "Выполняю…"))
+                if event == "pc.review":
+                    self._message = ("Жду подтверждения голосом или в чате" if data.get("voiceApproval")
+                                     else "Жду подтверждения в чате")
+                else:
+                    self._message = data.get("message", "Выполняю…")
             elif event in ("chat.done", "error") and tid and tid == self._id:
                 self._end_turn()
                 if data.get("cancelled"):
@@ -284,8 +291,7 @@ class CommandBar:
             svc.save(profile=dict(svc.profile, wake_only=enabled))
         except (ValueError, OSError):
             return False
-        if not getattr(rt, "native", True) and hasattr(rt.core, "wake_only"):
-            rt.core.wake_only = enabled
+        sync_wake_only(rt.core, enabled)
         if getattr(svc.pc, "live", None) is not None:
             svc.pc.live.hands_free = (not enabled) and bool(rt.core.capture_running())
         self._signal()

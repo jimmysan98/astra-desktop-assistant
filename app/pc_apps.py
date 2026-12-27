@@ -196,25 +196,56 @@ _NEW_EMPTY_TAB_RE = re.compile(
     r"(?:[, ]+(?:не меняя существующи[ех]|без изменения существующих|не трогая существующи[ех]))?$",
     re.I,
 )
-_IN_BROWSER_PREFIX = re.compile(rf"^в ({_BROWSER_PATTERN})[,: ]+(.+)$", re.I)
-_OPEN_IN_BROWSER_RE = re.compile(rf"^(?:открой|зайди|перейди) в ({_BROWSER_PATTERN})[,: ]+(?:на |сайт )?(.+)$", re.I)
+_CTX_ADJ = (
+    r"(?:уже\s+)?(?:открыт(?:ом|ое|ый|ую|ой)|активн(?:ом|ое|ый|ую|ой)|"
+    r"текущ(?:ем|ее|ий|ую|ей)|запущенн(?:ом|ое|ый|ую|ой)|"
+    r"нов(?:ом|ое|ый|ую|ой)|эт(?:ом|о|от|у|ой)|пуст(?:ом|ое|ой|ую))"
+)
+_CTX_NOUN = r"(?:окн[еоа]|вкладк[еуи])"
+_NOTEPAD_IN = rf"в\s+(?:{_CTX_ADJ}\s+){{0,2}}(?:{_CTX_NOUN}\s+)?(?:блокнот[еа]?|notepad)"
+_IN_BROWSER_PREFIX = re.compile(
+    rf"^в (?:{_CTX_ADJ}\s+){{0,2}}(?:{_CTX_NOUN}\s+)?({_BROWSER_PATTERN})[,: ]+(.+)$",
+    re.I,
+)
+_OPEN_IN_BROWSER_RE = re.compile(r"^(?:открой|зайди|перейди) в (" + _BROWSER_PATTERN + r")[,: ]+(?:на |сайт )?(.+)$", re.I)
 _IN_DISCORD_PREFIX = re.compile(r"^в (?:discord|дискорде?)[,: ]+(.+)$", re.I)
 _IN_CALC_PREFIX = re.compile(
     r"^в (?:(?:уже )?(?:открытом|активном|текущем|запущенном) )?(?:окне )?(?:калькуляторе|calculator|calc)[,: ]+(.+)$",
     re.I,
 )
-_IN_NOTEPAD_PREFIX = re.compile(
-    r"^в (?:(?:уже )?(?:открытом|активном|текущем|запущенном) )?(?:окне )?(?:блокноте|notepad)[,: ]+(.+)$",
-    re.I,
-)
-_OPEN_IN_NOTEPAD_RE = re.compile(
-    r"^(?:открой|создай) в (?:(?:уже )?(?:открытом|активном|текущем|запущенном) )?(?:окне )?(?:блокноте|notepad)[,: ]+(.+)$",
-    re.I,
-)
+_IN_NOTEPAD_PREFIX = re.compile(rf"^{_NOTEPAD_IN}[,: ]+(.+)$", re.I)
+_OPEN_IN_NOTEPAD_RE = re.compile(rf"^(?:открой|создай) {_NOTEPAD_IN}[,: ]+(.+)$", re.I)
 _IN_STEAM_PREFIX = re.compile(
     r"^в (?:(?:уже )?(?:открытом|активном|текущем|запущенном) )?(?:окне )?(?:steam|стиме?)[,: ]+(.+)$",
     re.I,
 )
+_IN_EXPLORER_PREFIX = re.compile(
+    r"^в (?:(?:уже )?(?:открытом|активном|текущем|запущенном) )?(?:окне )?(?:проводнике|explorer)[,: ]+(.+)$",
+    re.I,
+)
+_EXPLORER_FOLDERS: dict[str, tuple[str, str, str]] = {
+    "загрузки": ("Downloads", "Downloads", "Загрузки"),
+    "загрузок": ("Downloads", "Downloads", "Загрузки"),
+    "downloads": ("Downloads", "Downloads", "Загрузки"),
+    "документы": ("Documents", "Personal", "Документы"),
+    "документов": ("Documents", "Personal", "Документы"),
+    "documents": ("Documents", "Personal", "Документы"),
+    "рабочий стол": ("Desktop", "Desktop", "Рабочий стол"),
+    "рабочего стола": ("Desktop", "Desktop", "Рабочий стол"),
+    "desktop": ("Desktop", "Desktop", "Рабочий стол"),
+    "изображения": ("Pictures", "My Pictures", "Изображения"),
+    "изображений": ("Pictures", "My Pictures", "Изображения"),
+    "картинки": ("Pictures", "My Pictures", "Изображения"),
+    "pictures": ("Pictures", "My Pictures", "Изображения"),
+    "музыка": ("Music", "My Music", "Музыка"),
+    "музыку": ("Music", "My Music", "Музыка"),
+    "музыки": ("Music", "My Music", "Музыка"),
+    "music": ("Music", "My Music", "Музыка"),
+    "видео": ("Videos", "My Video", "Видео"),
+    "videos": ("Videos", "My Video", "Видео"),
+    "домашнюю папку": ("", "Profile", "Домашняя папка"),
+    "профиль": ("", "Profile", "Профиль"),
+}
 _TRAILING_DISCORD_SUFFIX = re.compile(r"^(.+?)[, ]+в (?:discord|дискорде)$", re.I)
 _TRAILING_BROWSER_SUFFIX = re.compile(
     r"^(.+?)[, ]+в (браузере|яндекс браузере|yandex browser|(?:google )?chrome|хроме|"
@@ -222,6 +253,52 @@ _TRAILING_BROWSER_SUFFIX = re.compile(
     re.I,
 )
 _CALC_VERB_RE = re.compile(r"^(?:вычисли|посчитай|умножь|сложи|раздели|подели|вычти|прибавь)\b", re.I)
+_OPEN_AND_CALC_RE = re.compile(
+    r"^(?:открой|запусти)\s+(?:(?:уже\s+)?(?:открытый|активный|текущий|запущенный)\s+)?"
+    r"(?:окно\s+)?(?:калькулятор|calculator|calc)"
+    r"(?:\s*,\s*|\s+)(?:(?:и|затем|потом|после этого)\s+)*"
+    r"((?:вычисли|посчитай|умножь|сложи|раздели|подели|вычти|прибавь)\b.+)$",
+    re.I,
+)
+_SAME_TAB_RE = re.compile(r"\bв\s+(?:этой|текущей|активной)\s+вкладке\b", re.I)
+_SEARCH_CONSTRAINT_PATTERNS = (
+    re.compile(
+        r"[.;,!—–-]\s*(?:и\s+)?(?:только\s+)?(?:покажи|выведи|открой)\s+(?:мне\s+)?"
+        r"(?:список\s+|страницу\s+)?результат(?:ы|ов)?(?:\s+поиска)?.*$",
+        re.I,
+    ),
+    re.compile(
+        r"[.;,!—–-]\s*(?:(?:и|но|а)\s+)?не\s+"
+        r"(?:запускай|открывай|включай|воспроизводи|кликай|переходи|нажимай)(?:\s+.*)?$",
+        re.I,
+    ),
+    re.compile(
+        r"[.;,!—–-]\s*(?:(?:и|но)\s+)?без\s+(?:запуска|открытия|воспроизведения)(?:\s+.*)?$",
+        re.I,
+    ),
+    re.compile(
+        r"[.;,!—–-]\s*только\s+результат(?:ы|ов)?(?:\s+поиска)?.*$",
+        re.I,
+    ),
+    re.compile(
+        r"\s+(?:и\s+)?(?:только\s+)?(?:покажи|выведи|открой)\s+(?:мне\s+)?"
+        r"(?:список\s+|страницу\s+)?результат(?:ы|ов)\s+поиска.*$",
+        re.I,
+    ),
+    re.compile(
+        r"\s+(?:(?:и|но|а)\s+)?не\s+"
+        r"(?:запускай|открывай|включай|воспроизводи|кликай|переходи|нажимай)(?:\s+.*)?$",
+        re.I,
+    ),
+    re.compile(
+        r"\s+(?:(?:и|но)\s+)?без\s+(?:запуска|открытия|воспроизведения)(?:\s+.*)?$",
+        re.I,
+    ),
+    re.compile(
+        r"\s+только\s+результат(?:ы|ов)\s+поиска.*$",
+        re.I,
+    ),
+)
 _OPEN_URL_PATTERNS = (
     re.compile(r"(?:открой|создай) (?:в )?новой вкладке(?: сайт)? (.+)", re.I),
     re.compile(r"в новой вкладке открой(?: сайт)? (.+)", re.I),
@@ -289,10 +366,126 @@ _VDF_PATH_RE = re.compile(r'"path"\s*"((?:[^"\\]|\\.)*)"', re.I)
 _ACF_FIELD_RE = re.compile(r'"(appid|name|installdir)"\s*"((?:[^"\\]|\\.)*)"', re.I)
 _SAFE_APP_KEY_RE = re.compile(r"^[a-z0-9._ -]{1,80}$", re.I)
 
+_PC_TASK_PREFIX_STRIP_RE = re.compile(r"^(?:задач[аи]\s+(?:на|для)\s+пк|задача\s+пк)[,: ]+", re.I)
+_PC_ACTION_LOOKAHEAD = (
+    r"(?:открой|запусти|добавь|добавить|допиши|дописать|впиши|припиши|напечатай|напиши|введи|набери|"
+    r"замени|заменить|удали|удалить|убери|сотри|очисти|очистить|исправь|отредактируй|поменяй|поменять|нажми|кликни|"
+    r"перейди|переключись|закрой|вычисли|посчитай|прокрути|пролистай|покажи|посмотри|"
+    r"найди|поищи|в\s+(?:блокноте|калькуляторе|дискорде|браузере|хроме|эдже|фаерфоксе|стиме)|"
+    r"блокнот[е]?|калькулятор[е]?|дискорд[е]?|браузер[е]?|хром[е]?|эдж[е]?|фаерфокс[е]?|"
+    r"стим[е]?|steam|discord|firefox|chrome|edge)"
+)
+_VOSK_TASK_PREFIX_RE = re.compile(
+    rf"^(?:задач[аиу]\s+(?:на|но)\s+пока|подач[аиу]\s+(?:на|но)\s+пока|задачи\s+на\s+пк)"
+    rf"(?=[,: ]+{_PC_ACTION_LOOKAHEAD}\b)",
+    re.I,
+)
+_DROPPED_IN_APP_RE = re.compile(
+    r"(?<!\w)(добавь|допиши|впиши|припиши|напечатай|напиши|введи|замени|удали|сотри|очисти|вычисли|посчитай)\s+"
+    r"(блокноте|калькуляторе|дискорде|браузере|хроме|эдже|фаерфоксе|стиме)(?!\w)",
+    re.I,
+)
+_CLIPPED_NOTEPAD_PREPOSITION = re.compile(
+    r"^(?=блокноте[ ,:]+(?:добавь|допиши|напечатай|введи|напиши|замени|поменяй)\b)", re.I,
+)
+_VOSK_TEXT_OF_APP_RE = re.compile(
+    r"(?<!\w)(замени|заменить|поменяй|поменять|измени|удали|очисти|выдели|прочитай)\s+текст(?:ов|у)\s+"
+    r"(блокноте|калькуляторе|дискорде|браузере|хроме|эдже|фаерфоксе|стиме)(?!\w)",
+    re.I,
+)
+_INFINITIVE_MAP = {
+    "напечатать": "напечатай",
+    "написать": "напиши",
+    "ввести": "введи",
+    "набрать": "набери",
+    "добавить": "добавь",
+    "дописать": "допиши",
+    "заменить": "замени",
+    "поменять": "поменяй",
+    "удалить": "удали",
+    "очистить": "очисти",
+    "вычислить": "вычисли",
+    "посчитать": "посчитай",
+    "перейти": "перейди",
+    "открыть": "открой",
+    "закрыть": "закрой",
+}
+_LEADING_INF_RE = re.compile(
+    r"^((?:задач[аи]\s+(?:на|для)\s+пк|задача\s+пк)[,: ]+)?"
+    r"(заменить|добавить|дописать|поменять|удалить|очистить)"
+    r"(?=\s+(?:текст(?:ов|у)?\s+|в\s+|(?:вторую|новую|следующую)\s+строку|(?:блокноте|калькуляторе|дискорде|браузере|хроме|эдже|фаерфоксе|стиме)\b))",
+    re.I,
+)
+_AFTER_OPEN_INF_RE = re.compile(
+    rf"((?:открой|запусти)\s+(?:{_APP_PATTERN})(?:\s*,\s*|\s+)(?:(?:и|затем|потом)\s+)+)"
+    r"(напечатать|написать|ввести|набрать|добавить|дописать|заменить|удалить|очистить|"
+    r"вычислить|посчитать|перейти|открыть|закрыть)(?!\w)",
+    re.I,
+)
+_OPEN_TYPING_PAYLOAD_RE = re.compile(
+    rf"^((?:открой|запусти)\s+(?:{_APP_PATTERN})(?:\s*,\s*|\s+)(?:(?:и|затем|потом)\s+)+"
+    r"(?:напечатай|набери|введи|напиши)(?: текст)?[ :]+)(.+)$",
+    re.I,
+)
+
+_APPEND_VERB = r"(?:добавь|допиши|впиши|припиши)"
+_REPLACE_VERB = r"(?:замени|поменяй)"
+_LINE_SPEC = r"(?:(?:вторую|новую|следующую)\s+строку|с\s+новой\s+строки)"
+_REPLACE_OBJ = r"(?:(?:весь\s+)?текст|вс[её](?:\s+текст|\s+содержимое)?|содержимое)"
+# Stop correcting speech at the start of a literal, including unquoted text.
+_LITERAL_HEAD = re.compile(
+    rf"^(?:(?:задач[аиу]|подач[аиу])\s+(?:(?:на|но|для)\s+)?(?:пк|пока)[,: ]+)?"
+    rf"(?:(?:{_NOTEPAD_IN})[,: ]+|(?:открой|запусти)\s+блокнот[ ,]+(?:и |затем |потом )+)?(?:"
+    rf"(?:{_APPEND_VERB}|добавить|дописать)\s+(?:(?:{_NOTEPAD_IN}|блокноте)\s+)?{_LINE_SPEC}(?:\s+{_NOTEPAD_IN})?"
+    rf"|(?:{_REPLACE_VERB}|заменить|поменять)\s+(?:(?:{_REPLACE_OBJ}|текстов|тексту|{_NOTEPAD_IN}|блокноте)\s+){{0,2}}на"
+    r"|(?:напечатай|напечатать|введи|ввести|набери|набрать|напиши|написать)(?: текст)?)"
+    r"[: —–-]+(?=\S)", re.I,
+)
+_APPEND_INLINE_1 = re.compile(rf"^{_APPEND_VERB}\s+{_NOTEPAD_IN}\s+{_LINE_SPEC}(?:\s*[:—–-]\s*|\s+)(.+)$", re.I)
+_APPEND_INLINE_2 = re.compile(rf"^{_APPEND_VERB}\s+{_LINE_SPEC}\s+{_NOTEPAD_IN}(?:\s*[:—–-]\s*|\s+)(.+)$", re.I)
+_APPEND_LOCAL = re.compile(rf"^{_APPEND_VERB}\s+{_LINE_SPEC}(?:\s*[:—–-]\s*|\s+)(.+)$", re.I)
+_APPEND_MISSING_1 = re.compile(rf"^{_APPEND_VERB}\s+{_NOTEPAD_IN}\s+{_LINE_SPEC}\s*[:—–-]?$", re.I)
+_APPEND_MISSING_2 = re.compile(rf"^{_APPEND_VERB}\s+{_LINE_SPEC}\s+{_NOTEPAD_IN}\s*[:—–-]?$", re.I)
+_APPEND_MISSING_LOCAL = re.compile(rf"^{_APPEND_VERB}\s+{_LINE_SPEC}\s*[:—–-]?$", re.I)
+_REPLACE_INLINE_1 = re.compile(rf"^{_REPLACE_VERB}\s+(?:{_REPLACE_OBJ}\s+)?{_NOTEPAD_IN}\s+на(?:\s*[:—–-]\s*|\s+)(.+)$", re.I)
+_REPLACE_INLINE_2 = re.compile(rf"^{_REPLACE_VERB}\s+{_NOTEPAD_IN}\s+(?:{_REPLACE_OBJ}\s+)?на(?:\s*[:—–-]\s*|\s+)(.+)$", re.I)
+_REPLACE_LOCAL = re.compile(rf"^{_REPLACE_VERB}\s+(?:{_REPLACE_OBJ}\s+)?на(?:\s*[:—–-]\s*|\s+)(.+)$", re.I)
+_REPLACE_MISSING_1 = re.compile(rf"^{_REPLACE_VERB}\s+{_REPLACE_OBJ}\s+{_NOTEPAD_IN}\s*[:—–-]?$", re.I)
+_REPLACE_MISSING_2 = re.compile(rf"^{_REPLACE_VERB}\s+{_NOTEPAD_IN}(?:\s+{_REPLACE_OBJ})?\s*[:—–-]?$", re.I)
+_REPLACE_MISSING_LOCAL = re.compile(rf"^{_REPLACE_VERB}(?:\s+{_REPLACE_OBJ})?\s*[:—–-]?$", re.I)
+
+_CLARIFY_CANCEL_RE = re.compile(
+    r"^(?:стоп|отмена|отмени|не\s+надо|не\s+нужно|хватит|ничего)(?:\s|[.!]|$)", re.I,
+)
+_CLARIFY_QUESTION_RE = re.compile(
+    r"^(?:сколько|который\s+час|какая\s+погода|что\s+такое|как\s)", re.I,
+)
+_CLARIFY_CONSENT_RE = re.compile(
+    r"^(?:(?:да|хорошо|ладно|конечно|разрешаю|ок|окей)"
+    r"(?:[,\s]+(?:разрешаю|можно|использовать\s+клавиатуру|используй\s+клавиатуру|клавиатуру))*)"
+    r"(?:[,\s:.—–-]+|$)",
+    re.I,
+)
+_CLARIFY_TYPING_RE = re.compile(
+    r"^(?:напиши|напечатай|введи|добавь|допиши)(?:\s*[:—–-]\s*|\s+)", re.I,
+)
+_CLARIFY_SLOT_RE = {
+    "line_text": re.compile(
+        r"^(?:(?:текст\s+)?(?:второй|новой|следующей|этой)?\s*строк[иау]|"
+        r"вторая\s+строка|новая\s+строка|строка|текст)(?:\s*[:—–-]\s*|\s+)",
+        re.I,
+    ),
+    "replace_text": re.compile(
+        r"^(?:(?:замени(?:ть)?|поменяй)\s+на|новый\s+текст|текст|замени(?:ть)?|поменяй|на)(?:\s*[:—–-]\s*|\s+)",
+        re.I,
+    ),
+    "type_text": re.compile(r"^текст(?:\s*[:—–-]\s*|\s+)", re.I),
+}
+
 
 @dataclass(frozen=True)
 class AppPlan:
-    kind: str  # "activate" | "steps" | "url" | "search" | "discord_switch" | "close" | "calculate" | "steam_library" | "steam_launch" | "annotate_clear" | "pause" | "resume" | "status"
+    kind: str  # "activate" | "steps" | "url" | "search" | "discord_switch" | "close" | "calculate" | "steam_library" | "steam_launch" | "annotate_clear" | "pause" | "resume" | "status" | "text_edit" | "set_mode" | "window_state"
     app: str | None = None
     actions: tuple[dict, ...] = ()
     url: str = ""
@@ -301,7 +494,11 @@ class AppPlan:
     expected_result: str = ""
     game_name: str = ""
     server: str = ""
+    edit_op: str = ""  # "append_line" | "replace_all" | "type"
+    text: str = ""
+    missing_param: str = ""  # "line_text" | "replace_text" | "type_text"
     allow_title_change: bool = False
+    open_in_new_tab: bool = True
     confirm: bool = False
     summary: str = ""
 
@@ -486,8 +683,63 @@ def find_app_executable(app_key: str) -> list[str] | None:
     return None
 
 
+_NON_APP_WORDS = frozenset({
+    "вкладку", "текущую вкладку", "эту вкладку", "новую вкладку",
+    "окно", "текущее окно", "это окно", "активное окно", "окна", "все окна",
+    "дверь", "тему", "вопрос", "глаза", "рот", "душу", "секрет", "секрет успеха",
+    "файл", "папку", "документ", "параметры", "настройки", "загрузки",
+    "рабочий стол", "изображения", "музыку", "видео", "корзину",
+    "диспетчер задач", "панель управления", "ножницы",
+})
+_UNDO_COMMANDS = frozenset({"отмени последнее действие", "отмени действие"})
+
+
+def _resolve_installed_app(name: str) -> dict | None:
+    if not isinstance(name, str):
+        return None
+    cleaned = _strip_outer_quotes(normalize_window_query(name)).strip(" .!?")
+    if not cleaned or len(cleaned) > 80 or any(sep in cleaned for sep in ("/", "\\", ":", "\x00")):
+        return None
+    stem = cleaned.casefold().removesuffix(".exe").strip()
+    if not stem or stem in _EXCLUDED_EXES:
+        return None
+    try:
+        from .pc_app_discovery import resolve_installed_app
+    except ImportError:
+        return None
+    try:
+        entry = resolve_installed_app(cleaned)
+    except Exception:
+        return None
+    if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+        return None
+    entry_stem = str(entry.get("stem", "")).casefold().removesuffix(".exe")
+    if entry_stem in _EXCLUDED_EXES:
+        return None
+    return entry
+
+
+def _match_open_window_app(name: str, rows: list[dict]) -> list[dict]:
+    try:
+        from .pc_app_discovery import match_open_window_app
+    except ImportError:
+        return []
+    try:
+        matched = match_open_window_app(name, rows)
+    except Exception:
+        return []
+    return list(matched) if isinstance(matched, list) else []
+
+
+def _f11_action() -> dict:
+    try:
+        return _key_action("f11")
+    except ControlError:
+        return {"action": "key", "keys": ["f11"]}
+
+
 def find_installed_app(name: str) -> list[str] | None:
-    """Safely locate an installed app via known paths or Windows App Paths registry."""
+    """Safely locate an installed app via known paths, App Paths registry, or discovery."""
     if not isinstance(name, str):
         return None
     cleaned = _strip_outer_quotes(normalize_window_query(name)).strip(" .!?")
@@ -501,16 +753,19 @@ def find_installed_app(name: str) -> list[str] | None:
         known = find_app_executable(canonical)
         if known:
             return known
-    if not _SAFE_APP_KEY_RE.fullmatch(stem):
-        return None
-    reg_val = _app_paths_from_registry(stem + ".exe")
-    if not reg_val:
-        return None
-    candidate = Path(reg_val)
-    if (not candidate.is_absolute() or candidate.suffix.casefold() != ".exe"
-            or candidate.stem.casefold() in _EXCLUDED_EXES or not candidate.is_file()):
-        return None
-    return [str(candidate)]
+    if _SAFE_APP_KEY_RE.fullmatch(stem):
+        reg_val = _app_paths_from_registry(stem + ".exe")
+        if reg_val:
+            candidate = Path(reg_val)
+            if (candidate.is_absolute() and candidate.suffix.casefold() == ".exe"
+                    and candidate.stem.casefold() not in _EXCLUDED_EXES and candidate.is_file()):
+                return [str(candidate)]
+    entry = _resolve_installed_app(cleaned)
+    if entry:
+        launch = entry.get("launch")
+        if isinstance(launch, list) and launch and all(isinstance(part, str) and part for part in launch):
+            return list(launch)
+    return None
 
 
 def _unescape_vdf(value: str) -> str:
@@ -627,6 +882,23 @@ def parse_calculator_expression(text: str) -> str | None:
     if not s:
         return None
     s = re.sub(r"^(?:вычисли|посчитай)\s+", "", s, flags=re.I).strip()
+    while True:
+        updated = re.sub(
+            r"^(?:в\s+н[её]м|в\s+калькуляторе|там|здесь|мне|пожалуйста)[,\s]+",
+            "",
+            s,
+            flags=re.I,
+        ).strip()
+        if updated == s:
+            break
+        s = updated
+    s = re.sub(
+        r"^(умножь|сложи|раздели|подели|вычти|прибавь)"
+        r"(?:\s+(?:в\s+н[её]м|в\s+калькуляторе|там|здесь|мне|пожалуйста))+\s+",
+        r"\1 ",
+        s,
+        flags=re.I,
+    )
     s = s.casefold().replace("ё", "е")
 
     # Verb-first forms (respect operand order for subtraction and addition).
@@ -684,8 +956,26 @@ def parse_calculator_expression(text: str) -> str | None:
     return expr
 
 
-def _normalize_segment(segment: str) -> str:
+def _normalize_segment(segment: str, *, leading: bool = False) -> str:
     segment = re.sub(r"\s+", " ", segment)
+    if leading:
+        segment = _VOSK_TASK_PREFIX_RE.sub("задача на пк", segment, count=1)
+        segment = _LEADING_INF_RE.sub(
+            lambda m: (m.group(1) or "") + _INFINITIVE_MAP[m.group(2).casefold()],
+            segment,
+            count=1,
+        )
+    segment = _AFTER_OPEN_INF_RE.sub(
+        lambda m: m.group(1) + _INFINITIVE_MAP[m.group(2).casefold()],
+        segment,
+    )
+    segment = _VOSK_TEXT_OF_APP_RE.sub(r"\1 текст в \2", segment)
+    segment = _DROPPED_IN_APP_RE.sub(r"\1 в \2", segment)
+    if payload_match := _OPEN_TYPING_PAYLOAD_RE.fullmatch(segment):
+        head, tail = payload_match.group(1), payload_match.group(2)
+        for pattern, replacement in _STT_REPLACEMENTS:
+            head = pattern.sub(replacement, head)
+        return head + tail
     for pattern, replacement in _STT_REPLACEMENTS:
         segment = pattern.sub(replacement, segment)
     return segment
@@ -705,13 +995,20 @@ def normalize_voice_command(text: str) -> str:
     # Never alter unquoted literal typing payloads.
     if _TYPING_PREFIX.match(stripped) or _IN_APP_TYPING_PREFIX.match(stripped):
         return text
+    # Recorded RU transcripts may start with the locative after a lost short «в».
+    # Never infer a target from a missing or unknown application name.
+    stripped = _CLIPPED_NOTEPAD_PREPOSITION.sub("в ", stripped, count=1)
+    if _IN_APP_TYPING_PREFIX.match(stripped):
+        return stripped
+    if (m := _LITERAL_HEAD.match(stripped)) and not _QUOTE_CHARS.search(m[0]):
+        return _normalize_segment(m[0], leading=True) + stripped[m.end():]
     parts: list[str] = []
     pos = 0
     for match in QUOTED.finditer(stripped):
-        parts.append(_normalize_segment(stripped[pos:match.start()]))
+        parts.append(_normalize_segment(stripped[pos:match.start()], leading=(pos == 0)))
         parts.append(match.group(0))
         pos = match.end()
-    parts.append(_normalize_segment(stripped[pos:]))
+    parts.append(_normalize_segment(stripped[pos:], leading=(pos == 0)))
     return "".join(parts).strip()
 
 
@@ -757,9 +1054,12 @@ def validate_http_url(raw: str) -> tuple[str, str] | None:
     return candidate, parsed.hostname
 
 
-def _is_guarded(raw: str) -> bool:
+def _is_non_compound_guarded(raw: str) -> bool:
     if not raw or raw.endswith("?"):
         return True
+    norm_undo = re.sub(r"\s+", " ", raw.rstrip(" .!").casefold().replace("ё", "е")).strip()
+    if norm_undo in _UNDO_COMMANDS:
+        return False
     if _NEGATION.match(raw) or _SERIES_PREFIX.match(raw) or _TYPING_PREFIX.match(raw):
         return True
     try:
@@ -767,10 +1067,45 @@ def _is_guarded(raw: str) -> bool:
             return True
     except ControlError:
         return True
+    return False
+
+
+def _is_guarded(raw: str) -> bool:
+    if _is_non_compound_guarded(raw):
+        return True
     masked = QUOTED.sub(lambda m: "_" * len(m.group(0)), raw)
     if _COMPOUND_STEP.search(masked):
         return True
     return False
+
+
+def _strip_search_constraints(raw: str) -> str:
+    """Strip trailing display-only / no-autoplay clauses outside quoted spans."""
+    s = raw.strip()
+    while s:
+        masked = QUOTED.sub(lambda m: "_" * len(m.group(0)), s)
+        cut = None
+        for pattern in _SEARCH_CONSTRAINT_PATTERNS:
+            match = pattern.search(masked)
+            if match and (cut is None or match.start() < cut):
+                cut = match.start()
+        if cut is None:
+            break
+        candidate = s[:cut].rstrip(" .;,!—–-")
+        if not candidate.strip():
+            break
+        s = candidate
+    return s.strip()
+
+
+def _extract_same_tab_flag(text: str) -> tuple[str, bool]:
+    masked = QUOTED.sub(lambda m: "_" * len(m.group(0)), text)
+    match = _SAME_TAB_RE.search(masked)
+    if not match:
+        return text, False
+    cleaned = (text[:match.start()] + " " + text[match.end():]).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned, True
 
 
 def _browser_tab_plan(norm: str, *, browser_app: str | None) -> AppPlan | None:
@@ -854,6 +1189,134 @@ def _safe_literal_arg(raw: str, *, limit: int = 120) -> str | None:
         return None
 
 
+def extract_clarification_text(reply: str, *, slot: str = "line_text") -> str | None:
+    """Extract literal text from a short user reply to a clarification prompt."""
+    if not isinstance(reply, str):
+        return None
+    cleaned = reply.strip()
+    if (not cleaned or cleaned.endswith("?") or not cleaned.isprintable()
+            or _QUOTE_CHARS.search(QUOTED.sub("", cleaned))):
+        return None
+    if _CLARIFY_CANCEL_RE.match(cleaned) or _CLARIFY_QUESTION_RE.match(cleaned):
+        return None
+
+    # Strip repeated consent lead-ins (e.g. "Да, разрешаю клавиатуру. ...").
+    if slot != "literal":
+        while match := _CLARIFY_CONSENT_RE.match(cleaned):
+            cleaned = cleaned[match.end():].strip()
+            if not cleaned:
+                return None
+
+        # A correction already had its slot name removed by the dialogue.
+        if match := _CLARIFY_TYPING_RE.match(cleaned):
+            cleaned = cleaned[match.end():].strip()
+        slot_re = _CLARIFY_SLOT_RE.get(slot, _CLARIFY_SLOT_RE["line_text"])
+        if match := slot_re.match(cleaned):
+            cleaned = cleaned[match.end():].strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("?") or _CLARIFY_CANCEL_RE.match(cleaned) or _CLARIFY_QUESTION_RE.match(cleaned):
+        return None
+
+    # Strip outer quotes (and trailing period only when outer-quoted).
+    if cleaned.endswith(".") and QUOTED.fullmatch(cleaned[:-1]):
+        cleaned = cleaned[:-1]
+    if QUOTED.fullmatch(cleaned):
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned or len(cleaned) > 1000:
+        return None
+    try:
+        return _type_action(cleaned)["text"]
+    except ControlError:
+        return None
+
+
+def _text_edit_plan(
+    body_stripped: str,
+    *,
+    local_notepad: bool,
+) -> AppPlan | None:
+    """Parse natural append_line and replace_all Notepad editing commands."""
+    # Append line WITH text.
+    for pattern in (_APPEND_INLINE_1, _APPEND_INLINE_2) + ((_APPEND_LOCAL,) if local_notepad else ()):
+        if match := pattern.fullmatch(body_stripped):
+            value = re.sub(r"^(?:с текстом|и напечатай|и напиши)[,: ]+", "", match.group(1), flags=re.I)
+            payload = _safe_literal_arg(value, limit=1000)
+            if payload is not None:
+                return AppPlan(
+                    kind="text_edit",
+                    app="блокнот",
+                    edit_op="append_line",
+                    text=payload,
+                    allow_title_change=False,
+                    summary=f"Добавляю строку в Блокноте: «{payload}».",
+                )
+            return None
+    # Append line WITHOUT text (clarification slot).
+    for pattern in (_APPEND_MISSING_1, _APPEND_MISSING_2) + ((_APPEND_MISSING_LOCAL,) if local_notepad else ()):
+        if pattern.fullmatch(body_stripped):
+            return AppPlan(
+                kind="text_edit",
+                app="блокнот",
+                edit_op="append_line",
+                text="",
+                missing_param="line_text",
+                allow_title_change=False,
+                summary="Что написать в новой строке?",
+            )
+    # Replace all WITH text.
+    for pattern in (_REPLACE_INLINE_1, _REPLACE_INLINE_2) + ((_REPLACE_LOCAL,) if local_notepad else ()):
+        if match := pattern.fullmatch(body_stripped):
+            payload = _safe_literal_arg(match.group(1), limit=1000)
+            if payload is not None:
+                return AppPlan(
+                    kind="text_edit",
+                    app="блокнот",
+                    edit_op="replace_all",
+                    text=payload,
+                    allow_title_change=False,
+                    summary=f"Заменяю текст в Блокноте на «{payload}».",
+                )
+            return None
+    # Replace all WITHOUT text (clarification slot).
+    for pattern in (_REPLACE_MISSING_1, _REPLACE_MISSING_2) + ((_REPLACE_MISSING_LOCAL,) if local_notepad else ()):
+        if pattern.fullmatch(body_stripped):
+            return AppPlan(
+                kind="text_edit",
+                app="блокнот",
+                edit_op="replace_all",
+                text="",
+                missing_param="replace_text",
+                allow_title_change=False,
+                summary="На какой текст заменить?",
+            )
+    return None
+
+
+def _universal_active_plan(norm: str, *, app: str | None = None) -> AppPlan | None:
+    if norm in {"сохрани файл", "сохрани документ", "сохрани"}:
+        return AppPlan(kind="steps", app=app, actions=(_key_action("ctrl", "s"),), confirm=True, summary="Сохраняю файл.")
+    if norm in _UNDO_COMMANDS:
+        return AppPlan(kind="steps", app=app, actions=(_key_action("ctrl", "z"),), summary="Отменяю последнее действие.")
+    if norm in {"повтори действие", "верни действие"}:
+        return AppPlan(kind="steps", app=app, actions=(_key_action("ctrl", "y"),), summary="Повторяю действие.")
+    if norm in {"скопируй это", "скопируй текст", "скопируй выделенный текст"}:
+        return AppPlan(kind="steps", app=app, actions=(_key_action("ctrl", "c"),), summary="Копирую выделенное.")
+    if norm in {"вставь сюда", "вставь текст", "вставь из буфера"}:
+        return AppPlan(kind="steps", app=app, actions=(_key_action("ctrl", "v"),), confirm=True, summary="Вставляю из буфера.")
+    if norm in {"сделай на весь экран", "на весь экран", "полноэкранный режим", "выйди из полноэкранного режима"}:
+        return AppPlan(kind="steps", app=app, actions=(_f11_action(),), allow_title_change=True, summary="Переключаю полноэкранный режим.")
+    if norm in {"разверни окно", "разверни это окно", "разверни текущее окно"}:
+        return AppPlan(kind="window_state", app=app, query="maximize", summary="Разворачиваю окно.")
+    if norm in {"сверни окно", "сверни это окно", "сверни текущее окно"}:
+        return AppPlan(kind="window_state", app=app, query="minimize", summary="Сворачиваю окно.")
+    if norm in {"восстанови окно", "восстанови размер окна", "восстанови это окно", "восстанови текущее окно"}:
+        return AppPlan(kind="window_state", app=app, query="restore", summary="Восстанавливаю размер окна.")
+    if not app and norm in {"закрой текущее окно", "закрой это окно", "закрой активное окно"}:
+        return AppPlan(kind="close", app=None, confirm=True, summary="Закрываю текущее окно.")
+    return None
+
+
 def _task_control_plan(norm: str) -> AppPlan | None:
     if norm in {"убери пометки", "очисти пометки", "скрой аннотации", "убери аннотации", "очисти аннотации"}:
         return AppPlan(kind="annotate_clear", summary="Убрала пометки с экрана.")
@@ -863,6 +1326,10 @@ def _task_control_plan(norm: str) -> AppPlan | None:
         return AppPlan(kind="resume", summary="Продолжаю задачу.")
     if norm in {"статус задачи", "что ты сейчас делаешь"}:
         return AppPlan(kind="status", summary="Показываю статус задачи.")
+    if norm in {"включи режим сразу", "переключи на режим сразу", "перейди в режим сразу"}:
+        return AppPlan(kind="set_mode", query="direct", summary="Включила режим «Сразу».")
+    if norm in {"включи режим с проверкой", "переключи на режим с проверкой", "перейди в режим с проверкой"}:
+        return AppPlan(kind="set_mode", query="review", summary="Включила режим «С проверкой».")
     return None
 
 
@@ -884,10 +1351,14 @@ def parse_app_plan(
     if raw_no_punct == "что ты сейчас делаешь":
         return _task_control_plan(raw_no_punct)
 
-    if _is_guarded(raw):
+    if _is_non_compound_guarded(raw):
         return None
     normalized_raw = normalize_voice_command(raw)
-    if _is_guarded(normalized_raw):
+    if _is_non_compound_guarded(normalized_raw):
+        return None
+    # Allow explicit "Задача на ПК: ..." prefix to reach plan parsing directly.
+    normalized_raw = _PC_TASK_PREFIX_STRIP_RE.sub("", normalized_raw).strip()
+    if not normalized_raw or _is_non_compound_guarded(normalized_raw):
         return None
 
     body_stripped = normalized_raw.rstrip(" .!")
@@ -895,10 +1366,27 @@ def parse_app_plan(
     if not body_norm:
         return None
 
-    # 0. Task control & annotation clear commands (only when no explicit target app).
+    # Allow combined "Открой/запусти Калькулятор и вычисли ..." before compound guard.
+    if not target and (calc_open := _OPEN_AND_CALC_RE.fullmatch(body_stripped)):
+        expr = parse_calculator_expression(calc_open.group(1))
+        if expr is not None:
+            return AppPlan(
+                kind="calculate",
+                app="калькулятор",
+                expression=expr,
+                summary=f"Вычисляю {expr} в Калькуляторе.",
+            )
+        return None
+
+    if _is_guarded(body_stripped):
+        return None
+
+    # 0. Task control, mode switch, and universal active-window commands.
     if not target:
         if task_plan := _task_control_plan(body_norm):
             return task_plan
+        if uni_plan := _universal_active_plan(body_norm):
+            return uni_plan
 
     target_key = _canonical_app(target)
     explicit_non_special_target = bool(target and target_key not in _BROWSER_KEYS and target_key != "discord")
@@ -906,12 +1394,14 @@ def parse_app_plan(
     target_is_discord = target_key == "discord"
     target_is_notepad = target_key == "блокнот"
     target_is_calc = target_key == "калькулятор"
+    target_is_explorer = target_key == "проводник"
     active_stem = _exe_stem(active_app or "")
     active_is_browser = bool(active_app and is_browser_exe(active_app))
     active_is_discord = bool(active_app and is_discord_exe(active_app))
     active_is_notepad = active_stem in _NOTEPAD_EXES
     active_is_calc = active_stem in _CALC_EXES
     active_is_steam = active_stem in _STEAM_EXES
+    active_is_explorer = active_stem == "explorer"
 
     # Strip explicit inline app prefixes or trailing qualifiers.
     explicit_browser: str | None = None
@@ -919,6 +1409,8 @@ def parse_app_plan(
     explicit_calc = False
     explicit_notepad = False
     explicit_steam = False
+    explicit_explorer = False
+    preset_same_tab = False
 
     if match := _IN_BROWSER_PREFIX.fullmatch(body_stripped):
         explicit_browser = _canonical_app(match.group(1))
@@ -941,19 +1433,41 @@ def parse_app_plan(
     elif match := _IN_STEAM_PREFIX.fullmatch(body_stripped):
         explicit_steam = True
         body_stripped = match.group(1).strip()
+    elif match := _IN_EXPLORER_PREFIX.fullmatch(body_stripped):
+        explicit_explorer = True
+        body_stripped = match.group(1).strip()
     elif not target and (match := _TRAILING_DISCORD_SUFFIX.fullmatch(body_stripped)):
         explicit_discord = True
         body_stripped = match.group(1).strip()
     elif not target and (match := _TRAILING_BROWSER_SUFFIX.fullmatch(body_stripped)):
         explicit_browser = _canonical_app(match.group(2))
         body_stripped = match.group(1).strip()
+    elif not target:
+        tmp_body, tmp_same = _extract_same_tab_flag(body_stripped)
+        if tmp_same and (match := _TRAILING_BROWSER_SUFFIX.fullmatch(tmp_body)):
+            explicit_browser = _canonical_app(match.group(2))
+            body_stripped = match.group(1).strip()
+            preset_same_tab = True
 
     body_norm = re.sub(r"\s+", " ", body_stripped.casefold().replace("ё", "е")).strip()
     if not body_norm or _is_guarded(body_stripped):
         return None
 
-    # 1. Safe window closing (must NOT hijack "закрой вкладку").
+    # 1. Safe window closing & window_state (must NOT hijack "закрой вкладку" or "сверни все окна").
     if not any((explicit_browser, explicit_discord, explicit_calc, explicit_notepad, explicit_steam, target)):
+        if match := re.match(r"^(разверни|сверни|восстанови)\s+(.+)$", body_stripped, re.I):
+            verb_cf = match.group(1).casefold()
+            raw_rest = match.group(2).strip()
+            rest_norm = re.sub(r"\s+", " ", raw_rest.casefold().replace("ё", "е")).strip()
+            if rest_norm not in {"окна", "все окна", "окно", "это окно", "текущее окно", "размер окна"}:
+                rest = normalize_window_query(raw_rest)
+                state_key = {"разверни": "maximize", "сверни": "minimize", "восстанови": "restore"}[verb_cf]
+                state_label = {"maximize": "Разворачиваю", "minimize": "Сворачиваю", "restore": "Восстанавливаю"}[state_key]
+                app_key = _canonical_app(rest)
+                if app_key and app_key in _CLOSE_KEYS:
+                    return AppPlan(kind="window_state", app=app_key, query=state_key, summary=f"{state_label} {_APP_DISPLAY[app_key]}.")
+                if rest.casefold() not in _NON_APP_WORDS and (entry := _resolve_installed_app(rest)):
+                    return AppPlan(kind="window_state", app=entry["name"], query=state_key, summary=f"{state_label} {entry['name']}.")
         close_candidate = normalize_window_query(body_stripped)
         if match := _CLOSE_RE.fullmatch(close_candidate):
             app_key = _canonical_app(match.group(1))
@@ -965,9 +1479,25 @@ def parse_app_plan(
                     confirm=(app_key != "калькулятор"),
                     summary=f"Закрываю {display}.",
                 )
-        # Allow closing with filler between verb and app: "закрой уже открытый калькулятор".
+        if match := re.fullmatch(r"закрой\s+окн[оа]\s+(.+)", body_stripped, re.I):
+            target_win = normalize_window_query(match.group(1)).strip(" .!?")
+            if (target_win and len(target_win) <= 80 and target_win.isprintable()
+                    and not any(sep in target_win for sep in ("/", "\\", ":", "\x00"))
+                    and target_win.casefold() not in _NON_APP_WORDS):
+                app_key = _canonical_app(target_win)
+                if app_key and app_key in _CLOSE_KEYS:
+                    return AppPlan(
+                        kind="close",
+                        app=app_key,
+                        confirm=(app_key != "калькулятор"),
+                        summary=f"Закрываю {_APP_DISPLAY[app_key]}.",
+                    )
+                return AppPlan(kind="close", app=target_win, confirm=True, summary=f"Закрываю {target_win}.")
+        # Allow closing with filler or any installed app discovered via pc_app_discovery.
         if re.match(r"^закрой\s+", body_stripped, re.I):
-            rest = normalize_window_query(re.sub(r"^закрой\s+", "", body_stripped, count=1, flags=re.I))
+            raw_rest = re.sub(r"^закрой\s+", "", body_stripped, count=1, flags=re.I).strip()
+            rest = normalize_window_query(raw_rest)
+            rest_cf = rest.casefold().replace("ё", "е")
             app_key = _canonical_app(rest)
             if app_key and app_key in _CLOSE_KEYS:
                 display = _APP_DISPLAY[app_key]
@@ -977,6 +1507,9 @@ def parse_app_plan(
                     confirm=(app_key != "калькулятор"),
                     summary=f"Закрываю {display}.",
                 )
+            if rest_cf not in _NON_APP_WORDS and raw_rest.casefold() not in _NON_APP_WORDS:
+                if entry := _resolve_installed_app(rest):
+                    return AppPlan(kind="close", app=entry["name"], confirm=True, summary=f"Закрываю {entry['name']}.")
 
     # 2. Calculator expression (ONLY when Calculator is targeted, named, or active with calc verb).
     if explicit_calc or target_is_calc or (active_is_calc and not any((explicit_browser, explicit_discord, explicit_notepad, explicit_steam, target)) and _CALC_VERB_RE.match(body_norm)):
@@ -991,7 +1524,37 @@ def parse_app_plan(
         if explicit_calc or target_is_calc:
             return None
 
-    # 3. Notepad new empty tab (Ctrl+N).
+    # 2b. File Explorer local folder navigation (Ctrl+L -> local folder path -> Enter).
+    if explicit_explorer or target_is_explorer or (
+        active_is_explorer and not any((explicit_browser, explicit_discord, explicit_calc, explicit_notepad, explicit_steam, target))
+    ):
+        if match := re.fullmatch(r"(?:открой|перейди в)\s+(?:папку\s+)?(.+)", body_norm, re.I):
+            folder_key = _strip_outer_quotes(match.group(1)).strip(" .!")
+            if folder_key in _EXPLORER_FOLDERS:
+                rel, shell_name, display = _EXPLORER_FOLDERS[folder_key]
+                home = Path.home()
+                candidate = (home / rel) if rel else home
+                if not candidate.is_dir() and rel and (home / "OneDrive" / rel).is_dir():
+                    candidate = home / "OneDrive" / rel
+                nav_target = str(candidate) if candidate.is_dir() else f"shell:{shell_name}"
+                return AppPlan(
+                    kind="steps",
+                    app="проводник" if (explicit_explorer or target_is_explorer) else None,
+                    actions=(_key_action("ctrl", "l"), _type_action(nav_target), _key_action("enter")),
+                    allow_title_change=True,
+                    summary=f"Открываю папку «{display}» в Проводнике.",
+                )
+
+    # 3. Notepad text editing & new empty tab (Ctrl+N).
+    other_explicit = bool(explicit_browser or explicit_discord or explicit_calc or explicit_steam or (target and not target_is_notepad))
+    if not other_explicit:
+        local_notepad = bool(explicit_notepad or target_is_notepad or active_is_notepad)
+        edit_body = body_stripped
+        if re.search(r"[:—–]\s*[^«\"„“\s]", body_stripped):
+            edit_body += normalized_raw[len(normalized_raw.rstrip(" .!")):]
+        if edit_plan := _text_edit_plan(edit_body, local_notepad=local_notepad):
+            return edit_plan
+
     if _NEW_EMPTY_TAB_RE.fullmatch(body_norm) and (
         explicit_notepad or target_is_notepad or (active_is_notepad and not explicit_browser and not target_is_browser)
     ):
@@ -1100,6 +1663,7 @@ def parse_app_plan(
                 )
         if match := re.match(r"^(переключись на|перейди в|активируй|открой|запусти)\s+(.+)$", body_stripped, re.I):
             rest = normalize_window_query(match.group(2))
+            rest_cf = rest.casefold().replace("ё", "е")
             app_key = _canonical_app(rest)
             if app_key in _OPEN_ACTIVATE_KEYS:
                 return AppPlan(
@@ -1108,6 +1672,17 @@ def parse_app_plan(
                     allow_title_change=True,
                     summary=f"Перехожу в {_APP_DISPLAY[app_key]}.",
                 )
+            if (rest_cf not in _NON_APP_WORDS
+                    and "вкладк" not in rest_cf
+                    and not re.match(r"^(?:файл|папк|документ|параметр|настройк|сайт)\b", rest_cf)
+                    and validate_http_url(rest) is None):
+                if entry := _resolve_installed_app(rest):
+                    return AppPlan(
+                        kind="activate",
+                        app=entry["name"],
+                        allow_title_change=True,
+                        summary=f"Открываю {entry['name']}.",
+                    )
 
     # 7. In-page search (Ctrl+F) works in browsers, Discord, and desktop apps.
     if match := _PAGE_FIND_RE.fullmatch(body_stripped):
@@ -1227,7 +1802,8 @@ def parse_app_plan(
 
     for pattern in _VIDEO_SEARCH_PATTERNS:
         if match := pattern.fullmatch(body_stripped):
-            term = _safe_search_text(match.group(1))
+            cleaned_q = _strip_search_constraints(match.group(1))
+            term = _safe_search_text(cleaned_q)
             if term is not None:
                 video_url = "https://www.youtube.com/results?search_query=" + quote_plus(term)
                 return AppPlan(
@@ -1237,13 +1813,15 @@ def parse_app_plan(
                     url=video_url,
                     actions=(_key_action("ctrl", "t"), _type_action(video_url), _key_action("enter")),
                     allow_title_change=True,
+                    open_in_new_tab=True,
                     summary=f"Ищу видео на YouTube: {term}",
                 )
             return None
 
     for pattern in _WEB_SEARCH_PATTERNS:
         if match := pattern.fullmatch(body_stripped):
-            term = _safe_search_text(match.group(1))
+            cleaned_q = _strip_search_constraints(match.group(1))
+            term = _safe_search_text(cleaned_q)
             if term is not None:
                 search_url = "https://www.google.com/search?q=" + quote_plus(term)
                 return AppPlan(
@@ -1253,6 +1831,7 @@ def parse_app_plan(
                     url=search_url,
                     actions=(_key_action("ctrl", "t"), _type_action(search_url), _key_action("enter")),
                     allow_title_change=True,
+                    open_in_new_tab=True,
                     summary=f"Ищу в браузере: {term}",
                 )
             return None
@@ -1260,7 +1839,8 @@ def parse_app_plan(
     if (explicit_browser or target_is_browser) and (
         match := re.fullmatch(r"(?:найди|поищи|ищи)[,: ]+(.+)", body_stripped, re.I)
     ):
-        term = _safe_search_text(match.group(1))
+        cleaned_q = _strip_search_constraints(match.group(1))
+        term = _safe_search_text(cleaned_q)
         if term is not None:
             search_url = "https://www.google.com/search?q=" + quote_plus(term)
             return AppPlan(
@@ -1270,37 +1850,41 @@ def parse_app_plan(
                 url=search_url,
                 actions=(_key_action("ctrl", "t"), _type_action(search_url), _key_action("enter")),
                 allow_title_change=True,
+                open_in_new_tab=True,
                 summary=f"Ищу в браузере: {term}",
             )
         return None
 
-    for idx, pattern in enumerate(_OPEN_URL_PATTERNS):
-        if match := pattern.fullmatch(body_stripped):
+    url_body, same_tab = _extract_same_tab_flag(body_stripped)
+    open_new_tab = not (same_tab or preset_same_tab)
+    nav_key = _key_action("ctrl", "t" if open_new_tab else "l")
+    for pattern in _OPEN_URL_PATTERNS:
+        if match := pattern.fullmatch(url_body):
             resolved = validate_http_url(match.group(1))
             if resolved is not None:
                 url, display = resolved
-                new_tab = idx < 3
-                nav_key = _key_action("ctrl", "t" if new_tab else "l")
                 return AppPlan(
                     kind="url",
                     app=browser_app,
                     url=url,
                     actions=(nav_key, _type_action(url), _key_action("enter")),
                     allow_title_change=True,
+                    open_in_new_tab=open_new_tab,
                     summary=f"Открываю {display}.",
                 )
             break
 
     if explicit_browser:
-        resolved = validate_http_url(body_stripped)
+        resolved = validate_http_url(url_body)
         if resolved is not None:
             url, display = resolved
             return AppPlan(
                 kind="url",
                 app=explicit_browser,
                 url=url,
-                actions=(_key_action("ctrl", "l"), _type_action(url), _key_action("enter")),
+                actions=(nav_key, _type_action(url), _key_action("enter")),
                 allow_title_change=True,
+                open_in_new_tab=open_new_tab,
                 summary=f"Открываю {display}.",
             )
 
@@ -1324,5 +1908,10 @@ def parse_app_plan(
                     allow_title_change=True, summary="Возвращаюсь назад.",
                 )
         return _browser_tab_plan(body_norm, browser_app=browser_app)
+
+    if target_key or explicit_browser or explicit_discord or explicit_notepad or explicit_calc or explicit_steam:
+        uni_app = explicit_browser or ("discord" if explicit_discord else target_key)
+        if uni_plan := _universal_active_plan(body_norm, app=uni_app):
+            return uni_plan
 
     return None

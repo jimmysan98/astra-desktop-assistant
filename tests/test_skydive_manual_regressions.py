@@ -248,7 +248,8 @@ def test_win_input_watch_waits_for_enter_release_before_installing_hooks():
 def test_prepare_live_waits_for_mouse_button_release_and_blocks_if_held():
     import os
     desk = pc_windows.WindowsDesktop.__new__(pc_windows.WindowsDesktop)
-    desk.gui = SimpleNamespace(IsWindow=lambda h: True, IsIconic=lambda h: False)
+    desk.gui = SimpleNamespace(IsWindow=lambda h: True, IsIconic=lambda h: False,
+                               IsWindowVisible=lambda h: True, IsWindowEnabled=lambda h: True)
     desk.process = SimpleNamespace(
         GetWindowThreadProcessId=lambda h: (11, os.getpid()) if h == 111 else (42, 72)
     )

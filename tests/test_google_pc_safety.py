@@ -154,6 +154,7 @@ class _FakeWindowState:
         self.iconic = iconic
         self.exstyle = exstyle
         self.focus_hwnd = focus_hwnd
+        self.editor_text = ""
         self.alive = True
 
 
@@ -217,6 +218,13 @@ class _FakeWin32User:
             env._apply_virtual_cursor(label)
         if sent < count:
             env.call_log.append(f"send_input_partial({sent}/{count})")
+        window = env.windows.get(env.foreground_hwnd)
+        if window:
+            for event in array[:sent]:
+                if event.kind == 1 and event.event.key.flags == 4:
+                    window.editor_text += chr(event.event.key.scan)
+                elif event.kind == 1 and event.event.key.flags == 0 and event.event.key.vk == 13:
+                    window.editor_text += "\n"
         if env.on_send_input is not None:
             env.on_send_input(seq_idx, decoded[:sent], sent, count)
         return sent
@@ -483,6 +491,21 @@ class FakeWin32Env:
         desktop.input = self.make_win_input(tag=tag)
         desktop.user = self.user
         desktop.targets = {}
+        # This fake implements SendInput, not a native RichEdit message pump.
+        # Expose the characters it actually accepted to the real readback loop.
+        def document(hwnd, field):
+            from astra_assistant.app.pc_notepad import Document
+            win = self.windows[hwnd]
+            n = len(win.editor_text)
+            return Document((hwnd, win.tid, win.pid, win.born, win.tid), field, win.editor_text, (n, n))
+        desktop._document = document
+        # The simulated GUI has no child enumeration. Bind the document to
+        # the same focused child as its fake GetGUIThreadInfo.
+        def binding(hwnd, cancel):
+            desktop.check(hwnd, cancel, active=False)
+            return document(hwnd, self.windows[hwnd].focus_hwnd)
+        desktop.notepad_binding = binding
+        desktop.notepad_fields = lambda hwnd, cancel: (self.windows[hwnd].focus_hwnd,)
         return desktop
 
     def inject_hook_event(self, kind: str, *, injected: bool, tag: int) -> None:

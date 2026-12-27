@@ -417,7 +417,12 @@ class AstraBridge(DesktopAPI):
     def toggle_offline_stt(self, enabled: bool) -> bool:
         if not isinstance(enabled, bool):
             raise ValueError("Expected a boolean")
-        return bool(self._runtime and self._runtime.capture(enabled))
+        ok = bool(self._runtime and self._runtime.capture(enabled))
+        if ok:
+            bar = getattr(getattr(self, "window_manager", None), "command_bar", None)
+            if bar is not None:
+                bar._signal()
+        return ok
 
     def get_offline_stt_state(self) -> Dict[str, Any]:
         rt = self._runtime

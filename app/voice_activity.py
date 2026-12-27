@@ -138,6 +138,11 @@ class EchoGate:
                 self._reset_reference_locked()
             self._reset_capture_fields_locked(preserve_noise_floor=False)
 
+    def clear_reference(self) -> None:
+        """Forget cancelled playback without losing live speech or room noise."""
+        with self._lock:
+            self._reset_reference_locked()
+
     def reset_capture(self, *, preserve_noise_floor: bool = True) -> None:
         """Reset capture-side VAD/barge-in/delay-lock state on input overflow without wiping playback reference."""
         with self._obs_lock:
